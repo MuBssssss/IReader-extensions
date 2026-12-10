@@ -40,26 +40,91 @@ jobs:
 
       - name: Get number of modules
         run: |
-          set -x
-          # Retry logic for transient Maven Central 403 errors
-          for i in 1 2 3; do
-            if ./gradlew -q projects | grep '.*extensions\:\(individual\|multisrc\)\:.*\:.*' > projects.txt; then
+          set -euo pipefail
+          mkdir -p ~/.gradle
+          cp .github/runner-files/ci-gradle.properties ~/.gradle/gradle.properties
+
+          max_attempts=3
+          : > projects.txt
+          for attempt in 1 2 3; do
+            log="gradle-projects-attempt-${attempt}.log"
+            gradle_args=(-q projects --console=plain)
+            if [ "$attempt" -gt 1 ]; then
+              gradle_args+=(--refresh-dependencies)
+            fi
+
+            echo "Gradle project discovery attempt ${attempt}/${max_attempts}"
+            set +e
+            ./gradlew "${gradle_args[@]}" 2>&1 | tee "$log"
+            gradle_status=${PIPESTATUS[0]}
+            set -e
+
+            if [ "$gradle_status" -eq 0 ] && \
+                grep -E '.*extensions:(individual|multisrc):.*:.*' "$log" > projects.txt && \
+                [ -s projects.txt ]; then
               break
             fi
-            echo "Attempt $i failed, retrying in 30 seconds..."
-            sleep 30
+
+            if [ "$gradle_status" -eq 0 ]; then
+              echo "Gradle succeeded but no individual/multisrc projects matched the expected path pattern." >&2
+            else
+              echo "Gradle project discovery exited with status ${gradle_status}." >&2
+            fi
+            if [ "$attempt" -lt "$max_attempts" ]; then
+              delay=$((attempt * 30))
+              echo "Retrying project discovery in ${delay}s."
+              sleep "$delay"
+            fi
           done
 
-          echo "NUM_INDIVIDUAL_MODULES=$(cat projects.txt | grep '.*\:individual\:.*' | wc -l)" >> $GITHUB_ENV
-          echo "NUM_MULTISRC_MODULES=$(cat projects.txt | grep '.*\:multisrc\:.*' | wc -l)" >> $GITHUB_ENV
+          individual_count=$(grep -cE '.*:individual:.*' projects.txt || true)
+          multisrc_count=$(grep -cE '.*:multisrc:.*' projects.txt || true)
+          if [ ! -s projects.txt ] || [ "$individual_count" -lt 1 ]; then
+            {
+              echo "### Gradle project discovery failed"
+              for log in gradle-projects-attempt-*.log; do
+                [ -f "$log" ] || continue
+                echo "#### $log"
+                grep -Ei 'FAILURE:|What went wrong:|Could not resolve|Could not (GET|HEAD)|Could not parse POM|Received status code|rate limit|403|429|5[0-9]{2}|Caused by:|BUILD FAILED' "$log" || true
+                tail -n 15 "$log"
+              done
+            } | awk '!seen[$0]++' | tail -n 80 | while IFS= read -r line; do
+              printf -- '- `%s`\n' "$line" >> "$GITHUB_STEP_SUMMARY"
+              safe_line=${line//'%'/'%25'}
+              safe_line=${safe_line//$'\r'/'%0D'}
+              safe_line=${safe_line//$'\n'/'%0A'}
+              safe_line=${safe_line//'::'/'%3A%3A'}
+              echo "::error title=Gradle project discovery::$safe_line"
+            done
+            echo "Individual module discovery returned ${individual_count} modules; failing instead of emitting an empty build matrix." >&2
+            exit 1
+          fi
+
+          echo "NUM_INDIVIDUAL_MODULES=${individual_count}" >> "$GITHUB_ENV"
+          echo "NUM_MULTISRC_MODULES=${multisrc_count}" >> "$GITHUB_ENV"
+
+      - name: Upload Gradle project-discovery logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-project-discovery-logs
+          path: gradle-projects-attempt-*.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - id: generate-matrices
         name: Create output matrices
         uses: actions/github-script@v6
         with:
           script: |
-            const numIndividualModules = process.env.NUM_INDIVIDUAL_MODULES;
-            const chunkSize = process.env.CI_CHUNK_SIZE;
+            const numIndividualModules = Number(process.env.NUM_INDIVIDUAL_MODULES);
+            const chunkSize = Number(process.env.CI_CHUNK_SIZE);
+            if (!Number.isInteger(numIndividualModules) || numIndividualModules < 1) {
+              throw new Error(`Invalid individual module count: ${process.env.NUM_INDIVIDUAL_MODULES}`);
+            }
+            if (!Number.isInteger(chunkSize) || chunkSize < 1) {
+              throw new Error(`Invalid chunk size: ${process.env.CI_CHUNK_SIZE}`);
+            }
             const numIndividualChunks = Math.ceil(numIndividualModules / chunkSize);
             console.log(`Individual modules: ${numIndividualModules} (${numIndividualChunks} chunks of ${chunkSize})`);
             core.setOutput('individualMatrix', { 'chunk': [...Array(numIndividualChunks).keys()] });
