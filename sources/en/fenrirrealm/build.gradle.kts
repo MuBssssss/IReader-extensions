@@ -4,8 +4,9 @@ listOf("en").map { lang ->
         versionCode = 1,
         libVersion = "2",
         lang = lang,
-        description = "",
-        nsfw = false,
+        description = "Browse and read English novels from Fenrir Realm",
+        nsfw = true,
+        enableJs = false,
         icon = DEFAULT_ICON,
     )
 }.also(::register)

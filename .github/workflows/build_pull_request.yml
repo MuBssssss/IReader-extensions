@@ -100,3 +100,17 @@ jobs:
           KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew assembleRelease repo
+
+      - name: Upload requested novel-source APKs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: requested-novel-source-apks-${{ matrix.chunk }}
+          path: |
+            build/repo/apk/ireader-en-atsumaru-v*.apk
+            build/repo/apk/ireader-en-chikari-v*.apk
+            build/repo/apk/ireader-en-wetriedtls-v*.apk
+            build/repo/apk/ireader-en-wtr-lab-v*.apk
+            build/repo/apk/ireader-en-fenrirrealm-v*.apk
+          if-no-files-found: ignore
+          retention-days: 7
