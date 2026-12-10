@@ -19,6 +19,7 @@ import ireader.core.source.model.MangaInfo
 import ireader.core.source.model.MangasPageInfo
 import ireader.core.source.model.Page
 import ireader.core.source.model.Text
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -62,6 +63,10 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
         Filter.Title(),
         Filter.Sort("Sort By", arrayOf("Popular", "Latest", "Updated")),
         Filter.Select("Status", arrayOf("Any", "Ongoing", "Completed", "Hiatus", "On Hold", "Dropped")),
+        Filter.Group(
+            GENRE_FILTER_NAME,
+            GENRE_OPTIONS.map { (name, _) -> Filter.Genre(name) },
+        ),
     )
 
     override fun getCommands(): CommandList = listOf(
@@ -77,7 +82,7 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
 
     override suspend fun getMangaList(sort: Listing?, page: Int): MangasPageInfo {
         val sortBy = if (sort?.name?.equals("Latest", ignoreCase = true) == true) "latest" else "popular"
-        return loadSeries(page, sortBy, "", "")
+        return loadSeries(page, sortBy, "", "", emptyList())
     }
 
     override suspend fun getMangaList(filters: FilterList, page: Int): MangasPageInfo {
@@ -89,34 +94,148 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
             sort = sortValues.getOrElse(sortIndex) { "popular" },
             search = query,
             status = statusValues.getOrElse(statusIndex) { "" },
+            genres = selectedGenreIds(filters),
         )
     }
 
-    private suspend fun loadSeries(page: Int, sort: String, search: String, status: String): MangasPageInfo {
+    private fun selectedGenreIds(filters: FilterList): List<String> {
+        val group = filters.filterIsInstance<Filter.Group>()
+            .firstOrNull { it.name == GENRE_FILTER_NAME } ?: return emptyList()
+        val selectedNames = group.filters.filterIsInstance<Filter.Check>()
+            .filter { it.value == true }
+            .map { it.name }
+            .toSet()
+        return GENRE_OPTIONS.filter { it.first in selectedNames }.map { it.second }
+    }
+
+    private suspend fun loadSeries(
+        page: Int,
+        sort: String,
+        search: String,
+        status: String,
+        genres: List<String>,
+    ): MangasPageInfo {
         val pageNumber = page.coerceAtLeast(1)
         val url = buildString {
             append("$API/series?page=").append(pageNumber)
             append("&per_page=").append(PAGE_SIZE)
             append("&sort=").append(encode(sort))
             if (status.isNotBlank()) append("&statuses%5B%5D=").append(encode(status))
+            genres.forEach { append("&genres%5B%5D=").append(encode(it)) }
             if (search.isNotBlank()) append("&search=").append(encode(search))
         }
-        val root = fetchJson(url, "novel catalog").asObject()
-            ?: throw IllegalStateException("FenrirRealm returned an invalid novel catalog")
-        val data = root["data"].asArray()
-            ?: throw IllegalStateException("FenrirRealm returned no catalog entries")
-        val mangas = data.mapNotNull { it.asObject()?.toMangaInfo() }
-        val meta = root["meta"].asObject()
-        val lastPage = meta?.get("lastPage").asInt() ?: meta?.get("last_page").asInt()
-        val currentPage = meta?.get("currentPage").asInt() ?: pageNumber
+
+        var primaryError: Exception? = null
+        var primaryPage: MangasPageInfo? = null
+        try {
+            val root = fetchJson(url, "novel catalog")
+            val items = root.catalogItems()
+            if (items != null) {
+                val mangas = items.mapNotNull { it.catalogObject()?.toMangaInfo() }
+                    .filter { it.key.isNotBlank() && it.title.isNotBlank() }
+                primaryPage = root.toCatalogPage(mangas, pageNumber)
+            }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            primaryError = error
+        }
+
+        // The v2 listing response has changed shape more than once. On an
+        // unfiltered catalog/search request, retry the legacy filter endpoint
+        // before reporting an empty page; it returns the same series records.
+        if (primaryPage?.mangas.orEmpty().isEmpty() && status.isBlank() && genres.isEmpty()) {
+            val fallback = loadLegacyCatalog(search, pageNumber)
+            if (fallback != null && fallback.mangas.isNotEmpty()) return fallback
+            if (primaryPage == null && fallback != null) return fallback
+        }
+
+        if (primaryPage != null) return primaryPage
+        if (primaryError != null) {
+            throw IllegalStateException("FenrirRealm's catalog endpoints returned no usable series data", primaryError)
+        }
+        throw IllegalStateException("FenrirRealm returned an unexpected novel catalog response")
+    }
+
+    private suspend fun loadLegacyCatalog(search: String, page: Int): MangasPageInfo? {
+        val terms = linkedSetOf(search.trim())
+        if (page == 1 && search.isNotBlank()) {
+            val words = search.trim().split(Regex("\\s+"))
+            words.firstOrNull { it.length > 3 }?.let(terms::add)
+        }
+
+        for (term in terms) {
+            val url = buildString {
+                append("$SITE/api/series/filter?page=").append(page)
+                append("&per_page=").append(PAGE_SIZE)
+                append("&search=").append(encode(term))
+            }
+            val root = try {
+                fetchJson(url, "legacy novel catalog")
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                continue
+            }
+            val items = root.catalogItems() ?: continue
+            val mangas = items.mapNotNull { it.catalogObject()?.toMangaInfo() }
+                .filter { it.key.isNotBlank() && it.title.isNotBlank() }
+            val pageInfo = root.toCatalogPage(mangas, page)
+            if (mangas.isNotEmpty() || term == terms.last()) return pageInfo
+        }
+        return null
+    }
+
+    private fun JsonElement.catalogItems(): JsonArray? {
+        val root = asObject()
+        val data = root?.get("data")
+        val dataObject = data.asObject()
+        val nestedData = dataObject?.get("data").asObject()
+        return asArray()
+            ?: data.asArray()
+            ?: dataObject?.get("data").asArray()
+            ?: dataObject?.get("items").asArray()
+            ?: dataObject?.get("series").asArray()
+            ?: nestedData?.get("data").asArray()
+            ?: nestedData?.get("items").asArray()
+            ?: nestedData?.get("series").asArray()
+            ?: root?.get("items").asArray()
+            ?: root?.get("series").asArray()
+            ?: root?.get("results").asArray()
+    }
+
+    private fun JsonElement.toCatalogPage(mangas: List<MangaInfo>, requestedPage: Int): MangasPageInfo {
+        val root = asObject()
+        val data = root?.get("data").asObject()
+        val nestedData = data?.get("data").asObject()
+        val meta = root?.get("meta").asObject()
+            ?: data?.get("meta").asObject()
+            ?: nestedData?.get("meta").asObject()
+        val lastPage = meta?.get("lastPage").asInt()
+            ?: meta?.get("last_page").asInt()
+            ?: data?.get("lastPage").asInt()
+            ?: data?.get("last_page").asInt()
+            ?: nestedData?.get("lastPage").asInt()
+            ?: nestedData?.get("last_page").asInt()
+        val currentPage = meta?.get("currentPage").asInt()
+            ?: meta?.get("current_page").asInt()
+            ?: requestedPage
         return MangasPageInfo(mangas, lastPage?.let { currentPage < it } ?: (mangas.size >= PAGE_SIZE))
+    }
+
+    private fun JsonElement.catalogObject(): JsonObject? {
+        val item = asObject() ?: return null
+        return item["series"].asObject()
+            ?: item["novel"].asObject()
+            ?: item["attributes"].asObject()
+            ?: item["data"].asObject()
+            ?: item
     }
 
     override suspend fun getMangaDetails(manga: MangaInfo, commands: List<Command<*>>): MangaInfo {
         val slug = manga.key.trim().trim('/')
         val root = fetchJson("$API/series/${encodePath(slug)}", "novel details").asObject()
             ?: throw IllegalStateException("FenrirRealm returned invalid novel details")
-        val series = root["data"].asObject() ?: root
+        val data = root["data"].asObject()
+        val series = data?.get("series").asObject() ?: data ?: root
         return series.toMangaInfo(fallbackKey = slug, fallbackTitle = manga.title).copy(
             cover = series["cover"].asString().orEmpty().let(::resolveUrl).ifBlank { manga.cover },
         )
@@ -541,15 +660,34 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
         value.replace(Regex("[\\u200B-\\u200D\\uFEFF\\u200E\\u200F\\u202A-\\u202E]"), "")
 
     private fun JsonObject.toMangaInfo(fallbackKey: String = "", fallbackTitle: String = ""): MangaInfo {
-        val user = this["user"].asObject()
+        val series = this["series"].asObject()
+            ?: this["novel"].asObject()
+            ?: this["attributes"].asObject()
+            ?: this["data"].asObject()
+            ?: this
+        val user = series["user"].asObject()
+        val authorValue = series["author"]
+        val contributors = series["authors"].asArray().orEmpty().mapNotNull { contributor ->
+            val obj = contributor.asObject()
+            val name = obj?.get("name").asString() ?: contributor.asString()
+            name?.takeIf(String::isNotBlank)?.let { it to obj?.get("type").asString().orEmpty() }
+        }
         val author = user?.get("name").asString()
             ?: user?.get("username").asString()
-            ?: this["author"].asString().orEmpty()
-        val genres = this["genres"].asArray().orEmpty().mapNotNull { genre ->
-            genre.asObject()?.get("name").asString()?.takeIf(String::isNotBlank)
-                ?: genre.asString()?.takeIf(String::isNotBlank)
-        }
-        val statusText = this["status"].asString().orEmpty()
+            ?: authorValue.asString()
+            ?: authorValue.asObject()?.get("name").asString()
+            ?: contributors.filterNot { (_, type) -> type.equals("Artist", ignoreCase = true) }
+                .joinToString(", ") { it.first }
+        val artist = series["artist"].asString()
+            ?: contributors.filter { (_, type) -> type.equals("Artist", ignoreCase = true) }
+                .joinToString(", ") { it.first }
+        val genres = (series["genres"].asArray().orEmpty() + series["tags"].asArray().orEmpty())
+            .mapNotNull { genre ->
+                genre.asObject()?.get("name").asString()?.takeIf(String::isNotBlank)
+                    ?: genre.asString()?.takeIf(String::isNotBlank)
+            }
+            .distinct()
+        val statusText = series["status"].asString().orEmpty()
         val status = when (statusText.lowercase()) {
             "on-going", "ongoing", "publishing", "releasing" -> MangaInfo.ONGOING
             "completed", "complete", "finished" -> MangaInfo.COMPLETED
@@ -557,12 +695,32 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
             "dropped", "cancelled", "canceled" -> MangaInfo.CANCELLED
             else -> MangaInfo.UNKNOWN
         }
-        val coverPath = this["cover"].asString() ?: this["cover_url"].asString().orEmpty()
+        val coverObject = series["cover"].asObject()
+        val coverPath = series["cover"].asString()
+            ?: series["cover_url"].asString()
+            ?: series["thumbnail"].asString()
+            ?: series["thumbnail_url"].asString()
+            ?: series["image"].asString()
+            ?: coverObject?.get("url").asString()
+            ?: coverObject?.get("image").asString().orEmpty()
+        val key = series["slug"].asString()?.takeIf(String::isNotBlank)
+            ?: series["series_slug"].asString()?.takeIf(String::isNotBlank)
+            ?: series["novel_slug"].asString()?.takeIf(String::isNotBlank)
+            ?: series["path"].asString()?.takeIf(String::isNotBlank)
+            ?: series["id"].asString()?.takeIf(String::isNotBlank)
+            ?: fallbackKey
+        val title = series["title"].asString()?.takeIf(String::isNotBlank)
+            ?: series["name"].asString()?.takeIf(String::isNotBlank)
+            ?: fallbackTitle
+        val description = series["description"].asString()
+            ?: series["summary"].asString()
+            ?: series["synopsis"].asString().orEmpty()
         return MangaInfo(
-            key = this["slug"].asString()?.takeIf(String::isNotBlank) ?: fallbackKey,
-            title = this["title"].asString()?.takeIf(String::isNotBlank) ?: fallbackTitle,
+            key = key,
+            title = title,
             author = author,
-            description = this["description"].asString().orEmpty().stripHtml(),
+            artist = artist,
+            description = description.stripHtml(),
             genres = genres,
             status = status,
             cover = resolveUrl(coverPath),
@@ -589,8 +747,46 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
     companion object {
         private const val SITE = "https://fenrirrealm.com"
         private const val API = "$SITE/api/new/v2"
+        private const val GENRE_FILTER_NAME = "Genres"
         private const val PAGE_SIZE = 20
         private const val MAX_RESPONSE_CHARS = 16_000_000
+        private val GENRE_OPTIONS = listOf(
+            "Action" to "1",
+            "Adult" to "2",
+            "Adventure" to "3",
+            "Comedy" to "4",
+            "Drama" to "5",
+            "Ecchi" to "6",
+            "Fantasy" to "7",
+            "Gender Bender" to "8",
+            "Harem" to "9",
+            "Historical" to "10",
+            "Horror" to "11",
+            "Josei" to "12",
+            "Martial Arts" to "13",
+            "Mature" to "14",
+            "Mecha" to "15",
+            "Mystery" to "16",
+            "Psychological" to "17",
+            "Romance" to "18",
+            "School Life" to "19",
+            "Sci-fi" to "20",
+            "Seinen" to "21",
+            "Shoujo" to "22",
+            "Shoujo Ai" to "23",
+            "Shounen" to "24",
+            "Shounen Ai" to "25",
+            "Slice of Life" to "26",
+            "Smut" to "27",
+            "Sports" to "28",
+            "Supernatural" to "29",
+            "Tragedy" to "30",
+            "Wuxia" to "31",
+            "Xianxia" to "32",
+            "Xuanhuan" to "33",
+            "Yaoi" to "34",
+            "Yuri" to "35",
+        )
         private const val IV_SIZE = 12
         private const val GCM_TAG_SIZE = 16
         private const val CONTENT_SALT_V1 = "fr-content-v1"

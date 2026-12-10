@@ -63,6 +63,16 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         Filter.Title(),
         Filter.Sort("Order By", arrayOf("Most Viewed", "Recently Updated", "Name", "Rating")),
         Filter.Select("Status", arrayOf("All", "Ongoing", "Completed", "Hiatus", "Dropped")),
+        Filter.Group(
+            GENRE_FILTER_NAME,
+            GENRE_OPTIONS.map { Filter.Genre(it.name, allowsExclusion = true) },
+        ),
+        Filter.Select("Genre Match", arrayOf("Match all", "Match any")),
+        Filter.Group(
+            TAG_FILTER_NAME,
+            TAG_OPTIONS.map { Filter.Check(it.name, allowsExclusion = true) },
+        ),
+        Filter.Select("Tag Match", arrayOf("Match all", "Match any")),
     )
 
     override fun getCommands(): CommandList = listOf(
@@ -93,7 +103,26 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         val status = filters.filterIsInstance<Filter.Select>().firstOrNull()?.value ?: 0
         val orderBy = ORDER_BY.getOrElse(order) { "view" }
         val statusValue = STATUS_VALUES.getOrElse(status) { "all" }
-        return loadNovelFinder(query, orderBy, statusValue, page)
+        return loadNovelFinder(query, orderBy, statusValue, page, filters)
+    }
+
+    private fun selectedFilterIds(
+        filters: FilterList,
+        groupName: String,
+        options: List<CatalogFilterOption>,
+        include: Boolean,
+    ): List<String> {
+        val group = filters.filterIsInstance<Filter.Group>()
+            .firstOrNull { it.name == groupName } ?: return emptyList()
+        return group.filters.filterIsInstance<Filter.Check>()
+            .filter { if (include) it.value == true else it.value == false }
+            .mapNotNull { selected -> options.firstOrNull { it.name == selected.name }?.id }
+    }
+
+    private fun selectedOperator(filters: FilterList, filterName: String): String {
+        val index = filters.filterIsInstance<Filter.Select>()
+            .firstOrNull { it.name == filterName }?.value ?: 0
+        return if (index == 1) "or" else "and"
     }
 
     private suspend fun loadNovelFinder(
@@ -101,6 +130,7 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         orderBy: String,
         status: String,
         page: Int,
+        filters: FilterList = emptyList(),
     ): MangasPageInfo {
         val buildId = getNextBuildId()
         val pageNumber = page.coerceAtLeast(1)
@@ -113,6 +143,22 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
             "page=$pageNumber",
         )
         if (query.isNotBlank()) params.add("text=${encode(query)}")
+
+        val includedGenres = selectedFilterIds(filters, GENRE_FILTER_NAME, GENRE_OPTIONS, include = true)
+        val excludedGenres = selectedFilterIds(filters, GENRE_FILTER_NAME, GENRE_OPTIONS, include = false)
+        val includedTags = selectedFilterIds(filters, TAG_FILTER_NAME, TAG_OPTIONS, include = true)
+        val excludedTags = selectedFilterIds(filters, TAG_FILTER_NAME, TAG_OPTIONS, include = false)
+        if (includedGenres.isNotEmpty()) {
+            params.add("gi=${encode(includedGenres.joinToString(","))}")
+            params.add("gc=${selectedOperator(filters, "Genre Match")}")
+        }
+        if (excludedGenres.isNotEmpty()) params.add("ge=${encode(excludedGenres.joinToString(","))}")
+        if (includedTags.isNotEmpty()) {
+            params.add("ti=${encode(includedTags.joinToString(","))}")
+            params.add("tc=${selectedOperator(filters, "Tag Match")}")
+        }
+        if (excludedTags.isNotEmpty()) params.add("te=${encode(excludedTags.joinToString(","))}")
+
         val url = "$SITE/_next/data/$buildId/en/novel-finder.json?${params.joinToString("&")}"
         val root = fetchJson(url, "novel finder")
         val pageProps = root["pageProps"].asObject()
@@ -699,8 +745,12 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
     private fun JsonElement?.asDouble(): Double? = (this as? JsonPrimitive)?.doubleOrNull
     private fun JsonElement?.asBoolean(): Boolean? = (this as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull()
 
+    private data class CatalogFilterOption(val name: String, val id: String)
+
     companion object {
         private const val SITE = "https://wtr-lab.com"
+        private const val GENRE_FILTER_NAME = "Genres"
+        private const val TAG_FILTER_NAME = "Tags"
         private const val CATALOG_PAGE_SIZE = 20
         private const val RECENT_PAGE_SIZE = 20
         private const val CHAPTER_BATCH_SIZE = 500
@@ -708,6 +758,91 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         private const val MAX_READER_RESPONSE_CHARS = 24_000_000
         private val ORDER_BY = arrayOf("view", "update", "name", "rating")
         private val STATUS_VALUES = arrayOf("all", "ongoing", "completed", "hiatus", "dropped")
+        private val GENRE_OPTIONS = listOf(
+            CatalogFilterOption("Action", "1"),
+            CatalogFilterOption("Adult", "2"),
+            CatalogFilterOption("Adventure", "3"),
+            CatalogFilterOption("Comedy", "4"),
+            CatalogFilterOption("Drama", "5"),
+            CatalogFilterOption("Ecchi", "6"),
+            CatalogFilterOption("Erciyuan", "7"),
+            CatalogFilterOption("Fan-Fiction", "8"),
+            CatalogFilterOption("Fantasy", "9"),
+            CatalogFilterOption("Game", "10"),
+            CatalogFilterOption("Gender-Bender", "11"),
+            CatalogFilterOption("Harem", "12"),
+            CatalogFilterOption("Historical", "13"),
+            CatalogFilterOption("Horror", "14"),
+            CatalogFilterOption("Josei", "15"),
+            CatalogFilterOption("Martial-Arts", "16"),
+            CatalogFilterOption("Mature", "17"),
+            CatalogFilterOption("Mecha", "18"),
+            CatalogFilterOption("Military", "19"),
+            CatalogFilterOption("Mystery", "20"),
+            CatalogFilterOption("Psychological", "21"),
+            CatalogFilterOption("Romance", "22"),
+            CatalogFilterOption("School-Life", "23"),
+            CatalogFilterOption("Sci-Fi", "24"),
+            CatalogFilterOption("Seinen", "25"),
+            CatalogFilterOption("Shoujo", "26"),
+            CatalogFilterOption("Shoujo-Ai", "27"),
+            CatalogFilterOption("Shounen", "28"),
+            CatalogFilterOption("Shounen-Ai", "29"),
+            CatalogFilterOption("Slice-Of-Life", "30"),
+            CatalogFilterOption("Smut", "31"),
+            CatalogFilterOption("Sports", "32"),
+            CatalogFilterOption("Supernatural", "33"),
+            CatalogFilterOption("Tragedy", "34"),
+            CatalogFilterOption("Urban-Life", "35"),
+            CatalogFilterOption("Wuxia", "36"),
+            CatalogFilterOption("Xianxia", "37"),
+            CatalogFilterOption("Xuanhuan", "38"),
+            CatalogFilterOption("Yaoi", "39"),
+            CatalogFilterOption("Yuri", "40"),
+        )
+        // A compact, useful subset of the site's much larger tag taxonomy.
+        private val TAG_OPTIONS = listOf(
+            CatalogFilterOption("Academy", "5"),
+            CatalogFilterOption("Alchemy", "27"),
+            CatalogFilterOption("Alternate World", "30"),
+            CatalogFilterOption("Assassins", "61"),
+            CatalogFilterOption("Betrayal", "83"),
+            CatalogFilterOption("Cultivation", "169"),
+            CatalogFilterOption("Demons", "191"),
+            CatalogFilterOption("Dragons", "216"),
+            CatalogFilterOption("Dungeons", "221"),
+            CatalogFilterOption("Evolution", "248"),
+            CatalogFilterOption("Farming", "266"),
+            CatalogFilterOption("Game Elements", "297"),
+            CatalogFilterOption("Genius Protagonist", "306"),
+            CatalogFilterOption("Gods", "316"),
+            CatalogFilterOption("Guilds", "322"),
+            CatalogFilterOption("Hidden Abilities", "341"),
+            CatalogFilterOption("Kingdom Building", "379"),
+            CatalogFilterOption("Level System", "390"),
+            CatalogFilterOption("Magic", "410"),
+            CatalogFilterOption("Magic Beasts", "411"),
+            CatalogFilterOption("Monsters", "452"),
+            CatalogFilterOption("Necromancer", "478"),
+            CatalogFilterOption("Overpowered Protagonist", "506"),
+            CatalogFilterOption("Reincarnation", "578"),
+            CatalogFilterOption("Ruthless Protagonist", "595"),
+            CatalogFilterOption("Secret Identity", "608"),
+            CatalogFilterOption("Survival", "692"),
+            CatalogFilterOption("System", "696"),
+            CatalogFilterOption("Time Travel", "710"),
+            CatalogFilterOption("Transmigration", "717"),
+            CatalogFilterOption("Weak to Strong", "750"),
+            CatalogFilterOption("Yandere", "760"),
+            CatalogFilterOption("Zombies", "765"),
+            CatalogFilterOption("Adventurers", "22"),
+            CatalogFilterOption("Royalty", "594"),
+            CatalogFilterOption("Sword Wielder", "695"),
+            CatalogFilterOption("Sword And Magic", "694"),
+            CatalogFilterOption("Age Regression", "25"),
+            CatalogFilterOption("Apocalypse", "47"),
+            CatalogFilterOption("Beast Companions", "78"),
+        )
         private val TRANSLATION_MODES = arrayOf("ai", "webplus", "web")
         private val TOKEN_REGEX = Regex(
             "%\\{(?:\"([^\"]*)\":\\s*\"?([A-Za-z0-9+/=_-]+)\"?|([^|{}%]+?)\\s*\\|\\s*([A-Za-z0-9+/=_-]+))\\}",

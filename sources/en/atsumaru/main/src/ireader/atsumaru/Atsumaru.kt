@@ -42,7 +42,15 @@ abstract class Atsumaru(deps: Dependencies) : SourceFactory(deps = deps) {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    override fun getFilters(): FilterList = listOf(Filter.Title())
+    override fun getFilters(): FilterList = listOf(
+        Filter.Title(),
+        // Typesense indexes contributor names in the combined `authors` field.
+        Filter.Author("Author / Artist"),
+        Filter.Sort(
+            "Sort By",
+            arrayOf("Most Viewed", "Trending", "Recently Added", "Top Rated", "Title"),
+        ),
+    )
 
     override fun getCommands(): CommandList = listOf(
         Command.Detail.Fetch(),
@@ -57,28 +65,49 @@ abstract class Atsumaru(deps: Dependencies) : SourceFactory(deps = deps) {
 
     override suspend fun getMangaList(sort: Listing?, page: Int): MangasPageInfo {
         val sortBy = if (sort?.name?.equals("Latest", ignoreCase = true) == true) {
-            "dateAdded:desc"
+            SORT_VALUES[2]
         } else {
-            "views:desc"
+            SORT_VALUES[0]
         }
-        return searchCatalog(query = "*", sortBy = sortBy, page = page)
+        return searchCatalog(query = "", creator = "", sortBy = sortBy, page = page)
     }
 
     override suspend fun getMangaList(filters: FilterList, page: Int): MangasPageInfo {
-        val query = filters.filterIsInstance<Filter.Title>().firstOrNull()?.value?.trim().orEmpty()
+        val title = filters.filterIsInstance<Filter.Title>().firstOrNull()?.value?.trim().orEmpty()
+        val creator = filters.filterIsInstance<Filter.Author>().firstOrNull()?.value?.trim().orEmpty()
+        val sortIndex = filters.filterIsInstance<Filter.Sort>().firstOrNull()?.value?.index ?: 0
         return searchCatalog(
-            query = query.ifBlank { "*" },
-            sortBy = "views:desc",
+            query = title,
+            creator = creator,
+            sortBy = SORT_VALUES.getOrElse(sortIndex) { SORT_VALUES[0] },
             page = page,
         )
     }
 
-    private suspend fun searchCatalog(query: String, sortBy: String, page: Int): MangasPageInfo {
+    private suspend fun searchCatalog(
+        query: String,
+        creator: String,
+        sortBy: String,
+        page: Int,
+    ): MangasPageInfo {
+        val titleQuery = query.trim()
+        val creatorQuery = creator.trim()
+        val searchTerm = when {
+            titleQuery.isBlank() -> creatorQuery.ifBlank { "*" }
+            creatorQuery.isBlank() -> titleQuery
+            else -> "$titleQuery $creatorQuery"
+        }
+        val queryBy = if (titleQuery.isBlank() && creatorQuery.isNotBlank()) "authors" else QUERY_BY
         val pageNumber = page.coerceAtLeast(1)
         val url = buildString {
             append("$SITE/collections/manga/documents/search")
-            append("?q=").append(if (query == "*") "*" else encode(query))
-            append("&query_by=").append(encode("title,englishTitle,otherNames,authors,acronyms"))
+            append("?q=").append(if (searchTerm == "*") "*" else encode(searchTerm))
+            append("&query_by=").append(encode(queryBy))
+            if (queryBy == QUERY_BY) {
+                append("&query_by_weights=4,3,2,2,1")
+                append("&num_typos=4,3,2,1,0")
+                append("&prefix=true,true,true,true,false")
+            }
             append("&page=").append(pageNumber)
             append("&per_page=").append(PAGE_SIZE)
             append("&filter_by=").append(encode("medium:=Novel && hidden:!=true"))
@@ -114,18 +143,28 @@ abstract class Atsumaru(deps: Dependencies) : SourceFactory(deps = deps) {
         val page = root["mangaPage"].asObject()
             ?: throw IllegalStateException("Atsumaru returned no novel details")
         val poster = page["poster"].asObject()
-        val authors = page["authors"].asArray().orEmpty().mapNotNull { author ->
-            author.asObject()?.get("name").asString() ?: author.asString()
+        val contributors = page["authors"].asArray().orEmpty().mapNotNull { contributor ->
+            val obj = contributor.asObject()
+            val name = obj?.get("name").asString() ?: contributor.asString()
+            name?.takeIf(String::isNotBlank)?.let { it to obj?.get("type").asString().orEmpty() }
         }
-        val genres = page["genres"].asArray().orEmpty().mapNotNull { genre ->
-            genre.asObject()?.get("name").asString()?.takeIf(String::isNotBlank)
-        }
+        val authors = contributors.filterNot { (_, type) -> type.equals("Artist", ignoreCase = true) }
+            .map { (name, _) -> name }
+        val artists = contributors.filter { (_, type) -> type.equals("Artist", ignoreCase = true) }
+            .map { (name, _) -> name }
+        val genres = (page["genres"].asArray().orEmpty() + page["tags"].asArray().orEmpty())
+            .mapNotNull { genre ->
+                genre.asObject()?.get("name").asString()?.takeIf(String::isNotBlank)
+                    ?: genre.asString()?.takeIf(String::isNotBlank)
+            }
+            .distinct()
         return MangaInfo(
             key = id,
             title = page["title"].asString()?.takeIf(String::isNotBlank)
                 ?: page["englishTitle"].asString()?.takeIf(String::isNotBlank)
                 ?: id,
             author = authors.joinToString(", "),
+            artist = artists.joinToString(", "),
             description = page["synopsis"].asString().orEmpty(),
             genres = genres,
             status = MangaInfo.parseStatus(page["status"].asString().orEmpty()),
@@ -233,6 +272,14 @@ abstract class Atsumaru(deps: Dependencies) : SourceFactory(deps = deps) {
         private const val CDN = "https://cdn.atsu.moe"
         private const val PAGE_SIZE = 24
         private const val MAX_RESPONSE_CHARS = 8_000_000
+        private const val QUERY_BY = "title,englishTitle,otherNames,authors,acronyms"
+        private val SORT_VALUES = arrayOf(
+            "views:desc",
+            "trending:desc",
+            "dateAdded:desc",
+            "mbRating:desc",
+            "title:asc",
+        )
 
         private fun encode(value: String): String =
             URLEncoder.encode(value, StandardCharsets.UTF_8.name())

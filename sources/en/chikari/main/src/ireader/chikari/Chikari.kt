@@ -48,7 +48,14 @@ abstract class Chikari(deps: Dependencies) : SourceFactory(deps = deps) {
 
     override fun getFilters(): FilterList = listOf(
         Filter.Title(),
-        Filter.Sort("Sort By", arrayOf("Popular", "Trending", "Top Rated", "Recently Updated", "Recently Added", "Most Bookmarked")),
+        Filter.Sort(
+            "Sort By",
+            arrayOf("Popular", "Trending", "Top Rated", "Recently Updated", "Recently Added", "Most Bookmarked"),
+        ),
+        Filter.Group(
+            GENRE_FILTER_NAME,
+            GENRE_OPTIONS.map { (name, _) -> Filter.Genre(name, allowsExclusion = true) },
+        ),
     )
 
     override fun getCommands(): CommandList = listOf(
@@ -78,16 +85,34 @@ abstract class Chikari(deps: Dependencies) : SourceFactory(deps = deps) {
             query = query,
             sort = sortValues.getOrElse(index) { "popular" },
             page = page,
+            includedGenres = selectedGenreSlugs(filters, include = true),
+            excludedGenres = selectedGenreSlugs(filters, include = false),
         )
     }
 
-    private suspend fun loadCatalog(query: String, sort: String, page: Int): MangasPageInfo {
+    private fun selectedGenreSlugs(filters: FilterList, include: Boolean): List<String> {
+        val genreGroup = filters.filterIsInstance<Filter.Group>()
+            .firstOrNull { it.name == GENRE_FILTER_NAME } ?: return emptyList()
+        return genreGroup.filters.filterIsInstance<Filter.Check>()
+            .filter { if (include) it.value == true else it.value == false }
+            .mapNotNull { selected -> GENRE_OPTIONS.firstOrNull { it.first == selected.name }?.second }
+    }
+
+    private suspend fun loadCatalog(
+        query: String,
+        sort: String,
+        page: Int,
+        includedGenres: List<String> = emptyList(),
+        excludedGenres: List<String> = emptyList(),
+    ): MangasPageInfo {
         val pageSize = if (query.isBlank()) LIST_PAGE_SIZE else SEARCH_PAGE_SIZE
         val offset = (page.coerceAtLeast(1) - 1) * pageSize
         val url = buildString {
             append("$SITE/api/series?type=novel&sort=").append(encode(sort))
             append("&limit=").append(pageSize)
             append("&offset=").append(offset)
+            includedGenres.forEach { append("&genre=").append(encode(it)) }
+            excludedGenres.forEach { append("&genre_exclude=").append(encode(it)) }
             if (query.isNotBlank()) append("&q=").append(encode(query))
         }
         val root = fetchJson(url, "novel catalog")
@@ -233,11 +258,44 @@ abstract class Chikari(deps: Dependencies) : SourceFactory(deps = deps) {
 
     companion object {
         private const val SITE = "https://chikari.moe"
+        private const val GENRE_FILTER_NAME = "Genres"
         private const val LIST_PAGE_SIZE = 60
         private const val SEARCH_PAGE_SIZE = 36
         private const val CHAPTER_PAGE_SIZE = 500
         private const val MAX_CHAPTER_PAGES = 200
         private const val MAX_RESPONSE_CHARS = 8_000_000
+        private val GENRE_OPTIONS = listOf(
+            "Action" to "action",
+            "Adventure" to "adventure",
+            "Comedy" to "comedy",
+            "Drama" to "drama",
+            "Ecchi" to "ecchi",
+            "Fantasy" to "fantasy",
+            "Gender Bender" to "gender_bender",
+            "Harem" to "harem",
+            "Historical" to "historical",
+            "Horror" to "horror",
+            "Josei" to "josei",
+            "Martial Arts" to "martial_arts",
+            "Mature" to "mature",
+            "Mecha" to "mecha",
+            "Mystery" to "mystery",
+            "Psychological" to "psychological",
+            "Romance" to "romance",
+            "School Life" to "school_life",
+            "Sci-Fi" to "sci-fi",
+            "Seinen" to "seinen",
+            "Shoujo" to "shoujo",
+            "Shoujo Ai" to "shoujo_ai",
+            "Shounen" to "shounen",
+            "Shounen Ai" to "shounen_ai",
+            "Slice of Life" to "slice_of_life",
+            "Sports" to "sports",
+            "Supernatural" to "supernatural",
+            "Tragedy" to "tragedy",
+            "Yaoi" to "yaoi",
+            "Yuri" to "yuri",
+        )
 
         private fun encode(value: String): String =
             URLEncoder.encode(value, StandardCharsets.UTF_8.name())
