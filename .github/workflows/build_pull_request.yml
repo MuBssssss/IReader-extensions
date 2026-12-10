@@ -150,8 +150,41 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Prepare signing key
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          RELEASE_ALIAS: ${{ secrets.ALIAS }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          echo ${{ secrets.SIGNING_KEY }} | base64 -d > signingkey.jks
+          set -euo pipefail
+          if [ -n "$SIGNING_KEY" ] && [ -n "$RELEASE_ALIAS" ] && \
+              [ -n "$RELEASE_STORE_PASSWORD" ] && [ -n "$RELEASE_KEY_PASSWORD" ]; then
+            printf '%s' "$SIGNING_KEY" | base64 --decode > signingkey.jks
+            test -s signingkey.jks
+            store_alias="$RELEASE_ALIAS"
+            store_password="$RELEASE_STORE_PASSWORD"
+            key_password="$RELEASE_KEY_PASSWORD"
+            echo "Using the configured release signing key."
+          else
+            echo "Release signing secrets are unavailable; generating a temporary CI key for installable test APKs."
+            store_alias="ireader-ci"
+            store_password=$(openssl rand -hex 24)
+            key_password="$store_password"
+            keytool -genkeypair -noprompt \
+              -keystore signingkey.jks \
+              -storetype JKS \
+              -alias "$store_alias" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=IReader CI APKs" \
+              -storepass "$store_password" -keypass "$key_password"
+          fi
+
+          {
+            printf 'STORE_PATH=%s/signingkey.jks\n' "$GITHUB_WORKSPACE"
+            printf 'STORE_ALIAS=%s\n' "$store_alias"
+            printf 'STORE_PASS=%s\n' "$store_password"
+            printf 'KEY_PASS=%s\n' "$key_password"
+          } >> "$GITHUB_ENV"
 
       - name: Copy CI gradle.properties
         run: |
@@ -162,9 +195,6 @@ jobs:
         env:
           CI_MULTISRC: "false"
           CI_CHUNK_NUM: ${{ matrix.chunk }}
-          ALIAS: ${{ secrets.ALIAS }}
-          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set +e
           ./gradlew assembleRelease repo --console=plain 2>&1 | tee gradle-build.log
@@ -184,6 +214,32 @@ jobs:
             done
           fi
           exit "$gradle_status"
+
+      - name: Verify generated APK signatures
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(build/repo/apk/*.apk)
+          if [ "${#apks[@]}" -eq 0 ]; then
+            echo "No APKs were generated for signature verification." >&2
+            exit 1
+          fi
+
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$sdk_root" ] || [ ! -d "$sdk_root/build-tools" ]; then
+            echo "Android SDK build-tools were not found." >&2
+            exit 1
+          fi
+          apksigner=$(find "$sdk_root/build-tools" -maxdepth 2 -type f -name apksigner -print | sort -V | tail -n 1)
+          if [ -z "$apksigner" ]; then
+            echo "apksigner was not found in the Android SDK build-tools." >&2
+            exit 1
+          fi
+
+          for apk in "${apks[@]}"; do
+            echo "Verifying signature: $apk"
+            "$apksigner" verify "$apk"
+          done
 
       - name: Upload Gradle build log on failure
         if: failure()
