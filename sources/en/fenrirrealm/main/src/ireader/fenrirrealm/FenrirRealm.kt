@@ -465,7 +465,7 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
         if (!tipTap.isNullOrBlank()) return stripInvisibleChars(tipTap)
         if (format == "text") {
             return content.split(Regex("\\r?\\n")).filter(String::isNotBlank)
-                .joinToString("\n") { "<p>${escapeHtml(it.trim())}</p>" }
+                .joinToString("\n") { "<p>${it.trim().escapeHtml()}</p>" }
         }
         return stripInvisibleChars(sanitizeHtml(content))
     }
@@ -497,7 +497,7 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
     }
 
     private fun renderMarkedText(text: String, marks: JsonArray?): String {
-        var result = escapeHtml(text)
+        var result = text.escapeHtml()
         marks.orEmpty().forEach { element ->
             val mark = element.asObject() ?: return@forEach
             when (mark["type"].asString()) {
@@ -508,7 +508,7 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
                 "link" -> {
                     val href = mark["attrs"].asObject()?.get("href").asString().orEmpty()
                     if (href.startsWith("http://") || href.startsWith("https://")) {
-                        result = "<a href=\"${escapeHtml(href)}\">$result</a>"
+                        result = "<a href=\"${href.escapeHtml()}\">$result</a>"
                     }
                 }
             }
