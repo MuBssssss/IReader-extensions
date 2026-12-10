@@ -107,7 +107,7 @@ jobs:
           if [ "$gradle_status" -ne 0 ]; then
             echo "### Gradle failure details" >> "$GITHUB_STEP_SUMMARY"
             {
-              grep -E '(^e: |^w: |FAILURE:|What went wrong:|Execution failed for task|Could not resolve|Compilation error|Caused by:)' gradle-build.log || true
+              grep -E '(^e: |^error:|FAILURE:|What went wrong:|Execution failed for task|Could not resolve|Compilation error|Caused by:|^> Task .* FAILED)' gradle-build.log || true
               tail -n 20 gradle-build.log
             } | awk '!seen[$0]++' | tail -n 40 | while IFS= read -r line; do
               printf -- '- `%s`\n' "$line" >> "$GITHUB_STEP_SUMMARY"
