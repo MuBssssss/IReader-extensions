@@ -34,10 +34,21 @@ These upstream GitHub sources were used to validate field names, filter IDs, and
 - [Keiyoushi Atsumaru metadata](https://github.com/keiyoushi/extensions-source/blob/63529618ed3ade0065a03adca950abb17e1c51f6/src/en/atsumaru/build.gradle.kts) and [Chikari metadata](https://github.com/keiyoushi/extensions-source/blob/63529618ed3ade0065a03adca950abb17e1c51f6/src/en/chikari/build.gradle.kts) — both declare `ContentWarning.MIXED`, corroborating that those catalogs may contain adult-oriented works.
 - [Kototoro favicon fetcher at `7573a53`](https://github.com/Kototoro-app/Kototoro/blob/7573a53f4f025dd1f175c5aae89f7f4350b19d84/app/src/main/kotlin/org/skepsun/kototoro/core/parser/favicon/FaviconFetcher.kt) — verifies that IReader icons are loaded from the repository's icon URL before falling back to the APK launcher icon.
 
+## WTR-LAB optional login
+
+The other four extensions do not need sign-in guidance. WTR-LAB's public reader is usable without an account; some AI-only chapters may need an active email session. If a chapter fails:
+
+1. On `wtr-lab.com`, choose **Continue with Email** and request a one-time sign-in link.
+2. In WTR-LAB's source commands, paste the complete emailed magic-link URL into **Magic Link URL** and retry the chapter. The link is single-use and is cleared after successful redemption.
+3. If magic-link redemption does not work, use **Fallback Session Cookie** with the full `Cookie` header copied from the user's own WTR-LAB browser session. This is an optional fallback; do not share the cookie.
+4. If the account is unavailable, choose **Web** in the source's Translation command when the public reader supports that chapter.
+
 ## Validation and follow-up
 
-- `git diff --check` passes.
-- WTR-LAB's 40 genre IDs and 40 curated tag IDs were checked against the referenced upstream filter lists; Chikari's genre slugs were also checked against its upstream plugin.
-- This environment has no Java runtime, Gradle installation, or Android SDK, so no local APK build was possible. Run the branch's PR build and Code Quality workflows, then install the fresh artifacts in Kototoro and verify the five icons, filters, and FenrirRealm results against the live site.
-- If FenrirRealm still shows no titles, capture the actual `/api/new/v2/series` response from the app/WebView and adjust the tolerant parser to its observed envelope rather than assuming another shape. Also verify the API's legacy filter endpoint remains available.
-- If the site's dynamic filter data becomes available through a future asynchronous filter API, wire Atsumaru's genres/tags from `/api/explore/availableFilters` instead of hard-coding IDs.
+- `git diff --check` passed. All five packaged icons are valid 96×96 PNGs and byte-identical to the corresponding pinned LNReader icons. `RepoTask.extractIcons` was checked to read the source `main/assets` path and use it for the repository icon.
+- Static filter-list checks passed: Chikari 30 genre slugs, FenrirRealm 35 genre IDs, and WTR-LAB 40 genre IDs plus 40 curated tag IDs match the referenced upstream lists.
+- Local Gradle could not run because this environment has no Java runtime or Android SDK. GitHub PR build run [48661399308](https://github.com/MuBssssss/IReader-extensions/actions/runs/48661399308) passed all four build chunks; every build ran APK signature verification and the requested APK artifact upload step.
+- The PR build uploaded `requested-novel-source-apks-0` and `requested-novel-source-apks-3` artifacts (retained through 2026-12-17). `gh run download` could not retrieve them in this sandbox because the Actions blob download returned `EOF`; download them from the linked Actions run.
+- GitHub reported Code Quality run [48661399329](https://github.com/MuBssssss/IReader-extensions/actions/runs/48661399329) as passing. Its Detekt/ktlint steps are configured `continue-on-error`, so the green workflow result is informational rather than a strict gate.
+- Live API behavior and actual Kototoro rendering could not be exercised here. Before release, install the five signed APKs and verify the icons, filters, WTR-LAB optional login, and FenrirRealm results against the live site. If FenrirRealm still shows no titles, capture the real `/api/new/v2/series` response and tune the parser to that observed envelope; verify `/api/series/filter` remains available.
+- Atsumaru's genre/tag data is dynamic at `/api/explore/availableFilters`. The source API exposes synchronous `getFilters()`, so static IDs were intentionally not guessed; if that API becomes asynchronous in a future version, wire in the dynamic data.
