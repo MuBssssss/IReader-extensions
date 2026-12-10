@@ -69,6 +69,7 @@ jobs:
     needs: prepare
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.individualMatrix) }}
     steps:
       - name: Checkout PR branch
@@ -99,7 +100,17 @@ jobs:
           ALIAS: ${{ secrets.ALIAS }}
           KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew assembleRelease repo
+        run: |
+          set +e
+          ./gradlew assembleRelease repo --console=plain 2>&1 | tee gradle-build.log
+          gradle_status=${PIPESTATUS[0]}
+          if [ "$gradle_status" -ne 0 ]; then
+            {
+              echo "### Gradle failure details"
+              grep -E '(^e: |^w: |FAILURE:|What went wrong:|Execution failed for task|Could not resolve|Compilation error)' gradle-build.log | tail -n 80 || true
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$gradle_status"
 
       - name: Upload requested novel-source APKs
         if: always()
