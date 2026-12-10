@@ -107,7 +107,7 @@ jobs:
           if [ "$gradle_status" -ne 0 ]; then
             echo "### Gradle failure details" >> "$GITHUB_STEP_SUMMARY"
             {
-              grep -E '(^e: |^error:|FAILURE:|What went wrong:|Execution failed for task|Could not resolve|Compilation error|Caused by:|^> Task .* FAILED)' gradle-build.log || true
+              grep -E '(^e: |^error:|FAILURE:|What went wrong:|Execution failed for task|Could not resolve|Could not (GET|HEAD)|Could not parse POM|Received status code|rate limit|Rate Limit|403|429|5[0-9]{2}|Compilation error|Caused by:|^> Task .* FAILED)' gradle-build.log || true
               tail -n 20 gradle-build.log
             } | awk '!seen[$0]++' | tail -n 40 | while IFS= read -r line; do
               printf -- '- `%s`\n' "$line" >> "$GITHUB_STEP_SUMMARY"
@@ -119,6 +119,15 @@ jobs:
             done
           fi
           exit "$gradle_status"
+
+      - name: Upload Gradle build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-build-log-${{ matrix.chunk }}
+          path: gradle-build.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload requested novel-source APKs
         if: always()

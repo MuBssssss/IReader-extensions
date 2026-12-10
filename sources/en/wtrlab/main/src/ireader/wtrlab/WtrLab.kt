@@ -136,7 +136,7 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
             method = HttpMethod.Post
             setBody(body)
         }
-        val root = fetchJson(client.post(request).bodyAsText(), "recent novels")
+        val root = parseJson(client.post(request).bodyAsText(), "recent novels")
         val data = root["data"].asArray()
             ?: throw IllegalStateException("WTR-LAB returned an invalid recent-novels response")
         val mangas = data.mapNotNull { item ->
@@ -525,9 +525,9 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
     }
 
     private suspend fun fetchJson(url: String, label: String): JsonObject =
-        fetchJson(fetchText(url, label), label)
+        parseJson(fetchText(url, label), label)
 
-    private fun fetchJson(body: String, label: String): JsonObject {
+    private fun parseJson(body: String, label: String): JsonObject {
         if (body.length > MAX_READER_RESPONSE_CHARS) {
             throw IllegalStateException("WTR-LAB returned an unexpectedly large $label")
         }
@@ -598,6 +598,12 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         "dropped", "cancelled", "canceled" -> MangaInfo.CANCELLED
         else -> MangaInfo.UNKNOWN
     }
+
+    private fun encode(value: String): String =
+        URLEncoder.encode(value, StandardCharsets.UTF_8.name())
+
+    private fun encodePath(value: String): String =
+        value.split('/').joinToString("/") { encode(it).replace("+", "%20") }
 
     private fun resolveUrl(value: String): String {
         val url = value.trim()
