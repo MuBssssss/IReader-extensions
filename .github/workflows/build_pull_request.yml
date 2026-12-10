@@ -105,10 +105,15 @@ jobs:
           ./gradlew assembleRelease repo --console=plain 2>&1 | tee gradle-build.log
           gradle_status=${PIPESTATUS[0]}
           if [ "$gradle_status" -ne 0 ]; then
-            {
-              echo "### Gradle failure details"
-              grep -E '(^e: |^w: |FAILURE:|What went wrong:|Execution failed for task|Could not resolve|Compilation error)' gradle-build.log | tail -n 80 || true
-            } >> "$GITHUB_STEP_SUMMARY"
+            echo "### Gradle failure details" >> "$GITHUB_STEP_SUMMARY"
+            while IFS= read -r line; do
+              printf -- '- `%s`\n' "$line" >> "$GITHUB_STEP_SUMMARY"
+              safe_line=${line//'%'/'%25'}
+              safe_line=${safe_line//$'\r'/'%0D'}
+              safe_line=${safe_line//$'\n'/'%0A'}
+              safe_line=${safe_line//'::'/'%3A%3A'}
+              echo "::error title=Gradle failure::$safe_line"
+            done < <(grep -E '(^e: |^w: |FAILURE:|What went wrong:|Execution failed for task|Could not resolve|Compilation error)' gradle-build.log | tail -n 80)
           fi
           exit "$gradle_status"
 
