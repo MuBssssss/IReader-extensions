@@ -241,6 +241,38 @@ jobs:
             "$apksigner" verify "$apk"
           done
 
+      - name: Run unit tests
+        run: |
+          set -euo pipefail
+          ./gradlew test --console=plain 2>&1 | tee gradle-test.log
+          test_status=${PIPESTATUS[0]}
+          if [ "$test_status" -ne 0 ]; then
+            echo "### Test failures" >> "$GITHUB_STEP_SUMMARY"
+            {
+              grep -E '(^e: |^error:|FAILURE:|What went wrong:|Execution failed for task|.*Test.*FAILED|.*Test.*failed)' gradle-test.log || true
+              tail -n 30 gradle-test.log
+            } | awk '!seen[$0]++' | tail -n 50 | while IFS= read -r line; do
+              printf -- '- `%s`\n' "$line" >> "$GITHUB_STEP_SUMMARY"
+              safe_line=${line//'%'/'%25'}
+              safe_line=${safe_line//$'\r'/'%0D'}
+              safe_line=${safe_line//$'\n'/'%0A'}
+              safe_line=${safe_line//'::'/'%3A%3A'}
+              echo "::error title=Test failure::$safe_line"
+            done
+          fi
+          exit "$test_status"
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report-${{ matrix.chunk }}
+          path: |
+            build/reports/tests/
+            **/build/reports/tests/
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Upload Gradle build log on failure
         if: failure()
         uses: actions/upload-artifact@v4
