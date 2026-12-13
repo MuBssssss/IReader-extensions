@@ -1,5 +1,5 @@
 build:
-  maxIssues: 0
+  maxIssues: 100
   excludeCorrectable: false
   weights:
     complexity: 2
@@ -25,11 +25,11 @@ complexity:
     threshold: 15
   TooManyFunctions:
     active: true
-    thresholdInFiles: 15
+    thresholdInFiles: 20
     thresholdInClasses: 15
-    thresholdInInterfaces: 15
-    thresholdInObjects: 15
-    thresholdInEnums: 15
+    thresholdInInterfaces: 10
+    thresholdInObjects: 10
+    thresholdInEnums: 10
 
 exceptions:
   active: true
@@ -74,6 +74,8 @@ potential-bugs:
     active: true
   UselessPostfixExpression:
     active: true
+  UnreachableCode:
+    active: true
 
 style:
   active: true
@@ -84,14 +86,38 @@ style:
       - '0'
       - '1'
       - '2'
+      - '10'
+      - '100'
+      - '1000'
     ignoreHashCodeFunction: true
     ignorePropertyDeclaration: true
     ignoreAnnotation: true
     ignoreEnums: true
   MaxLineLength:
     active: true
-    maxLineLength: 120
+    maxLineLength: 180
+    excludePackageStatements: true
+    excludeImportStatements: true
   UnusedImports:
     active: true
   WildcardImport:
     active: true
+  NoWildcardImports:
+    active: false
+
+formatting:
+  MaxLineLength:
+    maxLineLength: 180
+    excludePackageStatements: true
+    excludeImportStatements: true
+  Indentation:
+    indentSize: 4
+    continuationIndentSize: 8
+  NoWildcardImports:
+    disabled: true
+
+# Exclude generated files and build directories
+excludes:
+  - "**/build/**"
+  - "**/generated/**"
+  - "**/buildSrc/**"

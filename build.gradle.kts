@@ -7,6 +7,12 @@
  */
 buildscript {
   repositories {
+    if (System.getenv("CI") == "true") {
+      maven {
+        name = "GoogleMavenCentralMirror"
+        url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+      }
+    }
     mavenCentral()
     google()
   }
@@ -14,7 +20,14 @@ buildscript {
     classpath(libs.android.gradle)
     classpath(libs.gradle)
     classpath(libs.serialization.gradle)
+    classpath(libs.detekt)
+    classpath(libs.ktlint.gradle)
   }
+}
+
+plugins {
+  id("io.gitlab.arturbosch.detekt") version libs.versions.detekt.get()
+  id("org.jlleitschuh.gradle.ktlint") version libs.versions.ktlint.get()
 }
 tasks.register("delete", Delete::class) {
   delete(rootProject.buildDir)

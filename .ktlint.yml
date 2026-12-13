@@ -1,0 +1,33 @@
+# Ktlint configuration for IReader Extensions
+# Based on the standard ktlint rules with IReader-specific adjustments
+
+# Standard rules
+standard: 
+
+# Disable specific rules that are too strict for generated code or test files
+no-wildcard-imports: 
+  disabled: true
+
+# Allow trailing commas (Kotlin style)
+trailing-comma:
+  disabled: false
+
+# Allow semicolons where needed
+no-semicolons:
+  disabled: false
+
+# Maximum line length - increased for generated code and long URLs
+max-line-length:
+  maxLineLength: 180
+
+# Indentation
+indent:
+  indentSize: 4
+  continuationIndentSize: 8
+
+# Exclude generated files and build directories
+excluded:
+  - "**/build/**"
+  - "**/generated/**"
+  - "**/*.gradle.kts"
+  - "**/buildSrc/**"

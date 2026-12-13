@@ -68,6 +68,22 @@ if (System.getenv("CI") == null || System.getenv("CI_MODULE_GEN") == "true") {
 
 pluginManagement {
     repositories {
+        // Plugin Portal redirects Kotlin plugin artifacts to Maven Central, where CI's shared
+        // runner IP can be rate-limited (403/429). Route those groups directly to the mirror.
+        if (System.getenv("CI") == "true") {
+            exclusiveContent {
+                forRepository {
+                    maven {
+                        name = "GoogleMavenCentralKotlinMirror"
+                        url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+                    }
+                }
+                filter {
+                    includeGroup("org.jetbrains.kotlin")
+                    includeGroup("org.jetbrains.kotlinx")
+                }
+            }
+        }
         gradlePluginPortal()
         google()
     }
@@ -75,6 +91,12 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
     repositories {
+        if (System.getenv("CI") == "true") {
+            maven {
+                name = "GoogleMavenCentralMirror"
+                url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+            }
+        }
         mavenCentral()
         google()
         maven { setUrl("https://oss.sonatype.org/content/repositories/snapshots/") }

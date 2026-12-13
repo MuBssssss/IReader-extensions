@@ -2,6 +2,7 @@
 ireader = "1.5.3"
 ktor = "3.3.2"
 ktlint = "0.45.1"
+detekt = "1.23.4"
 kotlin = "2.4.20"
 serialization = "1.9.0"
 ksp = "2.3.6"
@@ -81,6 +82,11 @@ asm = "org.ow2.asm:asm:9.9"
 dex2jar-translator = { module = "de.femtopedia.dex2jar:dex-translator", version.ref = "dex2jar" }
 dex2jar-tools = { module = "de.femtopedia.dex2jar:dex-tools", version.ref = "dex2jar" }
 
+# Code quality
+detekt = { module = "io.gitlab.arturbosch.detekt:detekt-gradle-plugin", version.ref = "detekt" }
+detekt-formatting = { module = "io.gitlab.arturbosch.detekt:detekt-formatting", version.ref = "detekt" }
+ktlint-gradle = { module = "org.jlleitschuh.gradle:ktlint-gradle", version.ref = "ktlint" }
+
 [bundles]
 # KMP common dependencies (for multiplatform sources)
 kmp-common = ["ksoup", "ktor-core", "kotlinx-datetime", "ireader-core", "serialization-json"]
@@ -93,3 +99,5 @@ commonTesting = ["junit4", "extJunit", "espresso", "junitAndroidExt", "truth", "
 
 [plugins]
 serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
+detekt = { id = "io.gitlab.arturbosch.detekt", version.ref = "detekt" }
+ktlint = { id = "org.jlleitschuh.gradle.ktlint", version.ref = "ktlint" }
