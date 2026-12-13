@@ -18,6 +18,10 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urljoin
 
+import aiohttp
+import certifi
+import ssl
+
 
 @dataclass
 class ValidationResult:
@@ -68,22 +72,18 @@ SOURCES: dict[str, dict[str, Any]] = {
                 ),
             },
             {
-                "name": "catalog_filters",
-                "method": "GET",
-                "path": "/api/explore/availableFilters",
-                "validate": lambda r: (
-                    isinstance(r, dict)
-                    and "genres" in r
-                    and isinstance(r["genres"], list)
-                    and len(r["genres"]) > 0
-                ),
-            },
-            {
                 "name": "novel_detail",
                 "method": "GET",
-                "path": "/collections/manga/documents",
-                "params": {"q": "id:novel-123", "query_by": "id", "per_page": 1},
-                "validate": lambda r: r.get("hits") is not None,
+                "path": "/api/manga/page",
+                "params": {"id": "12345"},
+                "validate": lambda r: isinstance(r, dict) and "title" in r,
+            },
+            {
+                "name": "chapter_list",
+                "method": "GET",
+                "path": "/api/manga/allChapters",
+                "params": {"mangaId": "12345"},
+                "validate": lambda r: isinstance(r, list) or (isinstance(r, dict) and "data" in r),
             },
         ],
     },
@@ -95,7 +95,7 @@ SOURCES: dict[str, dict[str, Any]] = {
                 "name": "catalog_list",
                 "method": "GET",
                 "path": "/api/series",
-                "params": {"page": 1, "limit": 10},
+                "params": {"type": "novel", "sort": "updated", "page": 1, "limit": 10},
                 "validate": lambda r: (
                     r.get("data") is not None
                     and isinstance(r["data"], list)
@@ -110,6 +110,12 @@ SOURCES: dict[str, dict[str, Any]] = {
                 "validate": lambda r: (
                     isinstance(r, list) and len(r) > 0 and "id" in r[0]
                 ),
+            },
+            {
+                "name": "novel_detail",
+                "method": "GET",
+                "path": "/api/novels/test-slug",
+                "validate": lambda r: isinstance(r, dict) and ("title" in r or "name" in r),
             },
         ],
     },
@@ -140,19 +146,25 @@ SOURCES: dict[str, dict[str, Any]] = {
         ],
     },
     "wetriedtls": {
-        "base_url": "https://wetriedtls.com",
+        "base_url": "https://api.wetriedtls.com",
         "display_name": "We Tried TLS",
         "tests": [
             {
                 "name": "catalog_query",
-                "method": "POST",
-                "path": "/api/query",
-                "json": {"query": "", "page": 1, "limit": 10, "adult": True},
+                "method": "GET",
+                "path": "/series",
+                "params": {"page": 1, "limit": 10},
                 "validate": lambda r: (
                     r.get("data") is not None
                     and isinstance(r["data"], list)
                     and len(r["data"]) > 0
                 ),
+            },
+            {
+                "name": "novel_detail",
+                "method": "GET",
+                "path": "/series/test-slug",
+                "validate": lambda r: isinstance(r, dict) and ("title" in r or "name" in r),
             },
         ],
     },
@@ -161,28 +173,20 @@ SOURCES: dict[str, dict[str, Any]] = {
         "display_name": "WTR-LAB",
         "tests": [
             {
-                "name": "novel_finder",
+                "name": "recent_novels",
                 "method": "GET",
-                "path": "/api/novel-finder",
-                "params": {"page": 1, "limit": 10, "order_by": "view", "status": "all"},
+                "path": "/api/home/recent",
                 "validate": lambda r: (
                     r.get("data") is not None
                     and isinstance(r["data"], list)
                     and len(r["data"]) > 0
-                    and "raw_id" in r["data"][0]
                 ),
             },
             {
-                "name": "genres_list",
+                "name": "novel_detail",
                 "method": "GET",
-                "path": "/api/genres",
-                "validate": lambda r: isinstance(r, list) and len(r) > 0,
-            },
-            {
-                "name": "tags_list",
-                "method": "GET",
-                "path": "/api/tags",
-                "validate": lambda r: isinstance(r, list) and len(r) > 0,
+                "path": "/api/novels/123",
+                "validate": lambda r: isinstance(r, dict) and ("title" in r or "name" in r),
             },
         ],
     },
@@ -256,11 +260,12 @@ async def run_test(
                 )
 
     except asyncio.TimeoutError:
+        total_timeout = timeout.total if timeout.total is not None else 30
         return ValidationResult(
             name=test["name"],
             status="fail",
-            message=f"Request timeout after {timeout.total}s",
-            response_time_ms=int(timeout.total * 1000),
+            message=f"Request timeout after {total_timeout}s",
+            response_time_ms=int(total_timeout * 1000),
             details={"url": url},
         )
     except aiohttp.ClientError as e:
