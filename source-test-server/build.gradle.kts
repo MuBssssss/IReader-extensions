@@ -14,14 +14,16 @@ application {
 }
 
 dependencies {
-    // Ktor Server
-    implementation("io.ktor:ktor-server-core:3.0.3")
-    implementation("io.ktor:ktor-server-netty:3.0.3")
-    implementation("io.ktor:ktor-server-content-negotiation:3.0.3")
-    implementation("io.ktor:ktor-serialization-kotlinx-json:3.0.3")
-    implementation("io.ktor:ktor-server-cors:3.0.3")
-    implementation("io.ktor:ktor-server-html-builder:3.0.3")
-    implementation("io.ktor:ktor-server-status-pages:3.0.3")
+    // Ktor Server — pinned to the same Ktor line as libs.ktor (and Kototoro 2.6.7/2.7.3).
+    // Mixing ktor-server 3.0.x with ktor-utils 3.5.x puts two incompatible API
+    // generations on one classpath and fails at runtime with NoSuchMethodError.
+    implementation("io.ktor:ktor-server-core:3.5.0")
+    implementation("io.ktor:ktor-server-netty:3.5.0")
+    implementation("io.ktor:ktor-server-content-negotiation:3.5.0")
+    implementation("io.ktor:ktor-serialization-kotlinx-json:3.5.0")
+    implementation("io.ktor:ktor-server-cors:3.5.0")
+    implementation("io.ktor:ktor-server-html-builder:3.5.0")
+    implementation("io.ktor:ktor-server-status-pages:3.5.0")
     
     // Ktor Client (for sources)
     implementation(libs.ktor.core)
