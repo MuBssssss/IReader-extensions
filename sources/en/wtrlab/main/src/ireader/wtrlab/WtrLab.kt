@@ -57,6 +57,7 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
 
     private val json = Json { ignoreUnknownKeys = true }
     private var nextBuildId: String? = null
+    private var cachedEncryptionKey: String? = null
     private var baggage = ""
     private var sentryTrace = ""
 
@@ -367,10 +368,7 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         if (body is JsonPrimitive &&
             body.contentOrNull.orEmpty().let { it.startsWith("arr:") || it.startsWith("str:") }
         ) {
-            val encrypted = body.contentOrNull.orEmpty()
-            val key = fetchWtrEncryptionKey(chapterUrl)
-            body = decryptWtrBody(encrypted, key)
-                ?: throw IllegalStateException("WTR-LAB returned encrypted chapter text that could not be decrypted")
+            body = decryptWithKeyRetry(body.contentOrNull.orEmpty(), chapterUrl)
         }
         val glossary = parseGlossary(readerContent["glossary_data"])
         val chapterTitle = parsedRoot?.get("chapter").asObject()?.get("title").asString()
@@ -425,7 +423,19 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         sentryTrace = document.selectFirst("meta[name=sentry-trace]")?.attr("content").orEmpty()
     }
 
-    private suspend fun fetchWtrEncryptionKey(chapterUrl: String): String {
+    private suspend fun decryptWithKeyRetry(encrypted: String, chapterUrl: String): JsonElement {
+        val hadCache = cachedEncryptionKey != null
+        val key = fetchWtrEncryptionKey(chapterUrl, forceRefresh = false)
+        decryptWtrBody(encrypted, key)?.let { return it }
+        if (hadCache) {
+            val refreshed = fetchWtrEncryptionKey(chapterUrl, forceRefresh = true)
+            decryptWtrBody(encrypted, refreshed)?.let { return it }
+        }
+        throw IllegalStateException("WTR-LAB returned encrypted chapter text that could not be decrypted")
+    }
+
+    private suspend fun fetchWtrEncryptionKey(chapterUrl: String, forceRefresh: Boolean = false): String {
+        if (!forceRefresh) cachedEncryptionKey?.let { return it }
         val pageRequest = requestBuilder(chapterUrl) {
             append(HttpHeaders.UserAgent, getUserAgent())
             append(HttpHeaders.Accept, "text/html,application/xhtml+xml")
@@ -436,9 +446,8 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
                 "Could not load WTR-LAB chapter page to decrypt the text (HTTP ${pageResponse.status.value})",
             )
         }
-        val html = pageResponse.bodyAsText()
-        val document = Ksoup.parse(html)
-        val scriptUrls = document.select("head script[src]").map { it.attr("src") }.distinct()
+        val document = Ksoup.parse(pageResponse.bodyAsText())
+        val scriptUrls = document.select("script[src]").map { it.attr("src") }.distinct()
         for (src in scriptUrls) {
             val scriptUrl = resolveUrl(src)
             if (!isWtrLabUrl(scriptUrl)) continue
@@ -448,16 +457,22 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
             }
             val response = client.get(scriptRequest)
             if (response.status.value !in 200..299) continue
-            val source = response.bodyAsText()
-            val keyMarker = "TextEncoder().encode(\""
-            val markerIndex = source.indexOf(keyMarker)
-            if (markerIndex < 0) continue
-            val start = markerIndex + keyMarker.length
-            val key = source.substring(start, (start + 32).coerceAtMost(source.length))
-            if (key.length == 32) return key
+            val key = extractEncryptionKey(response.bodyAsText())
+            if (key != null) {
+                cachedEncryptionKey = key
+                return key
+            }
         }
         throw IllegalStateException("Could not find WTR-LAB's chapter decryption key")
     }
+
+    private fun extractEncryptionKey(source: String): String? =
+        LEGACY_KEY_REGEX.find(source)?.groupValues?.get(1)?.take(AES_KEY_LENGTH)
+            ?: MINIFIED_KEY_REGEX.takeIf { source.contains("AES-GCM") && source.contains("importKey") }
+                ?.find(source)
+                ?.groupValues
+                ?.get(1)
+                ?.take(AES_KEY_LENGTH)
 
     private fun decryptWtrBody(encrypted: String, key: String): JsonElement? = runCatching {
         val isArray = encrypted.startsWith("arr:")
@@ -831,6 +846,11 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         )
         private val GENRE_NAMES_BY_ID = GENRE_OPTIONS.associate { it.id to it.name }
         private val TRANSLATION_MODES = arrayOf("web", "webplus", "ai")
+        private const val AES_KEY_LENGTH = 32
+        private val LEGACY_KEY_REGEX = Regex("""TextEncoder\(\)\.encode\("([^"]{32,})"\)""")
+        private val MINIFIED_KEY_REGEX = Regex(
+            """[A-Za-z_${'$'}][\w${'$'}]*\.encode\("([^"]{32,})"[^)]{0,32}\)""",
+        )
         private val TOKEN_REGEX = Regex(
             "%\\{(?:\"([^\"]*)\":\\s*\"?([A-Za-z0-9+/=_-]+)\"?|([^|{}%]+?)\\s*\\|\\s*([A-Za-z0-9+/=_-]+))\\}",
         )

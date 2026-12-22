@@ -31,7 +31,12 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.lang.reflect.Proxy
+import java.nio.charset.StandardCharsets
 import java.time.Instant
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 class WtrLabTest {
 
@@ -247,5 +252,70 @@ class WtrLabTest {
         assertTrue(sentPayload.contains("\"translate\":\"web\""))
         assertFalse(hadCookieHeader)
         assertTrue((pages.single() as Text).text.contains("Hello reader"))
+    }
+
+    @Test
+    fun `minified aes-gcm chunk key is extracted cached and decrypts chapter`() = runTest {
+        val key = "IJAFUUxjM25hyzL2AZrn0wl7cESED6Ru"
+        val iv = ByteArray(12) { (it + 1).toByte() }
+        val plain = """["Decrypted paragraph one", "Decrypted paragraph two"]"""
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            Cipher.ENCRYPT_MODE,
+            SecretKeySpec(key.toByteArray(StandardCharsets.UTF_8), "AES"),
+            GCMParameterSpec(128, iv),
+        )
+        val raw = cipher.doFinal(plain.toByteArray(StandardCharsets.UTF_8))
+        val ciphertext = raw.copyOfRange(0, raw.size - 16)
+        val tag = raw.copyOfRange(raw.size - 16, raw.size)
+        val b64 = Base64.getEncoder()
+        val encrypted = "arr:${b64.encodeToString(iv)}:${b64.encodeToString(tag)}:${b64.encodeToString(ciphertext)}"
+
+        var chunkFetches = 0
+        val source = createSource { request ->
+            when (request.url.encodedPath) {
+                "/en/" -> htmlResponse("<html></html>")
+                "/api/reader/get" -> jsonResponse(
+                    """
+                    {
+                      "success": true,
+                      "chapter": {"title": "Ch 1"},
+                      "data": {"data": {"body": "$encrypted"}}
+                    }
+                    """.trimIndent(),
+                )
+                "/en/serie-42/demo/chapter-1",
+                "/en/serie-42/demo/chapter-2",
+                -> htmlResponse(
+                    """<html><head><script src="/_next/static/chunks/sentry.js"></script></head>""" +
+                        """<body><script src="/_next/static/chunks/reader.js"></script></body></html>""",
+                )
+                "/_next/static/chunks/sentry.js" -> respond(
+                    content = """new TextEncoder().encode(e)""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/javascript"),
+                )
+                "/_next/static/chunks/reader.js" -> {
+                    chunkFetches++
+                    respond(
+                        content = """let D=new TextEncoder;async function q(){""" +
+                            """let e=D.encode("$key".slice(0,32));""" +
+                            """return crypto.subtle.importKey("raw",e,{name:"AES-GCM"},!1,["decrypt"])}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/javascript"),
+                    )
+                }
+                else -> error("Unexpected request: ${request.url}")
+            }
+        }
+
+        val ch1 = source.getPageList(ChapterInfo(key = "42|demo|1", name = "Ch 1"), emptyList())
+        val ch1Text = (ch1.single() as Text).text
+        assertTrue(ch1Text.contains("Decrypted paragraph one"))
+        assertTrue(ch1Text.contains("Decrypted paragraph two"))
+
+        val ch2 = source.getPageList(ChapterInfo(key = "42|demo|2", name = "Ch 2"), emptyList())
+        assertTrue((ch2.single() as Text).text.contains("Decrypted paragraph one"))
+        assertEquals(1, chunkFetches)
     }
 }
