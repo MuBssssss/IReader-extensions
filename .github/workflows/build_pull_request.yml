@@ -5,13 +5,18 @@ on:
     paths-ignore:
       - '**.md'
       - '.github/workflows/issue_moderator.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
   CI_CHUNK_SIZE: 30
+  GRADLE_TRANSIENT_FAILURE: 'Received status code (429|5[0-9]{2})|status code 403.*maven|Could not (GET|HEAD)|Could not resolve|Read timed out|Connect timed out|Connection reset|Temporary failure in name resolution|UnknownHostException'
 
 jobs:
   prepare:
@@ -19,7 +24,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       individualMatrix: ${{ steps.generate-matrices.outputs.individualMatrix }}
-      multisrcMatrix: ${{ steps.generate-matrices.outputs.multisrcMatrix }}
     env:
       CI_MODULE_GEN: true
     steps:
@@ -45,41 +49,37 @@ jobs:
           cp .github/runner-files/ci-gradle.properties ~/.gradle/gradle.properties
 
           max_attempts=3
+          individual_count=0
           : > projects.txt
           for attempt in 1 2 3; do
             log="gradle-projects-attempt-${attempt}.log"
-            gradle_args=(-q projects --console=plain)
-            if [ "$attempt" -gt 1 ]; then
-              gradle_args+=(--refresh-dependencies)
-            fi
-
             echo "Gradle project discovery attempt ${attempt}/${max_attempts}"
             set +e
-            ./gradlew "${gradle_args[@]}" 2>&1 | tee "$log"
+            ./gradlew -q projects --console=plain 2>&1 | tee "$log"
             gradle_status=${PIPESTATUS[0]}
             set -e
 
-            if [ "$gradle_status" -eq 0 ] && \
-                grep -E '.*extensions:(individual|multisrc):.*:.*' "$log" > projects.txt && \
-                [ -s projects.txt ]; then
+            if [ "$gradle_status" -eq 0 ]; then
+              awk -F "'" '$1 ~ /Project $/ && $2 ~ /^:extensions:individual:[^:]+:[^:]+$/ { print $2 }' "$log" \
+                | sort -u > projects.txt
+              individual_count=$(wc -l < projects.txt | tr -d ' ')
+              if [ "$individual_count" -ge 1 ]; then
+                break
+              fi
+              echo "Gradle succeeded but no individual extension projects matched." >&2
               break
             fi
 
-            if [ "$gradle_status" -eq 0 ]; then
-              echo "Gradle succeeded but no individual/multisrc projects matched the expected path pattern." >&2
-            else
-              echo "Gradle project discovery exited with status ${gradle_status}." >&2
+            echo "Gradle project discovery exited with status ${gradle_status}." >&2
+            if ((attempt == max_attempts)) || ! grep -Ei "$GRADLE_TRANSIENT_FAILURE" "$log" >/dev/null; then
+              break
             fi
-            if [ "$attempt" -lt "$max_attempts" ]; then
-              delay=$((attempt * 30))
-              echo "Retrying project discovery in ${delay}s."
-              sleep "$delay"
-            fi
+            delay=$((attempt * 30))
+            echo "Transient dependency/network error; retrying project discovery in ${delay}s."
+            sleep "$delay"
           done
 
-          individual_count=$(grep -cE '.*:individual:.*' projects.txt || true)
-          multisrc_count=$(grep -cE '.*:multisrc:.*' projects.txt || true)
-          if [ ! -s projects.txt ] || [ "$individual_count" -lt 1 ]; then
+          if ((individual_count == 0)); then
             {
               echo "### Gradle project discovery failed"
               for log in gradle-projects-attempt-*.log; do
@@ -101,7 +101,6 @@ jobs:
           fi
 
           echo "NUM_INDIVIDUAL_MODULES=${individual_count}" >> "$GITHUB_ENV"
-          echo "NUM_MULTISRC_MODULES=${multisrc_count}" >> "$GITHUB_ENV"
 
       - name: Upload Gradle project-discovery logs on failure
         if: failure()
@@ -114,7 +113,7 @@ jobs:
 
       - id: generate-matrices
         name: Create output matrices
-        uses: actions/github-script@v6
+        uses: actions/github-script@v7
         with:
           script: |
             const numIndividualModules = Number(process.env.NUM_INDIVIDUAL_MODULES);
@@ -151,10 +150,10 @@ jobs:
 
       - name: Prepare signing key
         env:
-          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-          RELEASE_ALIAS: ${{ secrets.ALIAS }}
-          RELEASE_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SIGNING_KEY: ${{ github.event_name == 'pull_request' && secrets.SIGNING_KEY || '' }}
+          RELEASE_ALIAS: ${{ github.event_name == 'pull_request' && secrets.ALIAS || '' }}
+          RELEASE_STORE_PASSWORD: ${{ github.event_name == 'pull_request' && secrets.KEY_STORE_PASSWORD || '' }}
+          RELEASE_KEY_PASSWORD: ${{ github.event_name == 'pull_request' && secrets.KEY_PASSWORD || '' }}
         run: |
           set -euo pipefail
           if [ -n "$SIGNING_KEY" ] && [ -n "$RELEASE_ALIAS" ] && \
@@ -188,6 +187,7 @@ jobs:
 
       - name: Copy CI gradle.properties
         run: |
+          set -euo pipefail
           mkdir -p ~/.gradle
           cp .github/runner-files/ci-gradle.properties ~/.gradle/gradle.properties
 
@@ -196,15 +196,40 @@ jobs:
           CI_MULTISRC: "false"
           CI_CHUNK_NUM: ${{ matrix.chunk }}
         run: |
-          set +e
-          ./gradlew assembleRelease repo --console=plain 2>&1 | tee gradle-build.log
-          gradle_status=${PIPESTATUS[0]}
+          set -euo pipefail
+          max_attempts=3
+          gradle_status=1
+          for attempt in 1 2 3; do
+            log="gradle-build-attempt-${attempt}.log"
+            echo "Gradle build attempt ${attempt}/${max_attempts}"
+            set +e
+            ./gradlew assembleRelease repo --console=plain 2>&1 | tee "$log"
+            gradle_status=${PIPESTATUS[0]}
+            set -e
+
+            if [ "$gradle_status" -eq 0 ]; then
+              break
+            fi
+
+            echo "Gradle build exited with status ${gradle_status}." >&2
+            if ((attempt == max_attempts)) || ! grep -Ei "$GRADLE_TRANSIENT_FAILURE" "$log" >/dev/null; then
+              break
+            fi
+            delay=$((attempt * 30))
+            echo "Transient dependency/network error; retrying build in ${delay}s."
+            sleep "$delay"
+          done
+
           if [ "$gradle_status" -ne 0 ]; then
             echo "### Gradle failure details" >> "$GITHUB_STEP_SUMMARY"
             {
-              grep -E '(^e: |^error:|FAILURE:|What went wrong:|Execution failed for task|Could not resolve|Could not (GET|HEAD)|Could not parse POM|Received status code|rate limit|Rate Limit|403|429|5[0-9]{2}|Compilation error|Caused by:|^> Task .* FAILED)' gradle-build.log || true
-              tail -n 20 gradle-build.log
-            } | awk '!seen[$0]++' | tail -n 40 | while IFS= read -r line; do
+              for log in gradle-build-attempt-*.log; do
+                [ -f "$log" ] || continue
+                echo "#### $log"
+                grep -E '(^e: |^error:|FAILURE:|What went wrong:|Execution failed for task|Could not resolve|Could not (GET|HEAD)|Could not parse POM|Received status code|rate limit|Rate Limit|403|429|5[0-9]{2}|Compilation error|Caused by:|^> Task .* FAILED)' "$log" || true
+                tail -n 20 "$log"
+              done
+            } | awk '!seen[$0]++' | tail -n 60 | while IFS= read -r line; do
               printf -- '- `%s`\n' "$line" >> "$GITHUB_STEP_SUMMARY"
               safe_line=${line//'%'/'%25'}
               safe_line=${safe_line//$'\r'/'%0D'}
@@ -212,8 +237,8 @@ jobs:
               safe_line=${safe_line//'::'/'%3A%3A'}
               echo "::error title=Gradle failure::$safe_line"
             done
+            exit "$gradle_status"
           fi
-          exit "$gradle_status"
 
       - name: Verify generated APK signatures
         run: |
@@ -246,7 +271,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: gradle-build-log-${{ matrix.chunk }}
-          path: gradle-build.log
+          path: gradle-build-attempt-*.log
           if-no-files-found: ignore
           retention-days: 7
 

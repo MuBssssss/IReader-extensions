@@ -1,54 +1,39 @@
 # Five-source quality handoff
 
-## Scope and implementation
+## Scope and runtime compatibility
 
-This change covers the English Atsumaru, Chikari, FenrirRealm, We Tried TLS, and WTR-LAB extensions. Each now has a 96×96 PNG at `sources/en/<source>/main/assets/icon.png`; all five extension version codes are `2` so Kototoro can see the updated packages and icon URLs. The repository's `RepoTask` extracts these assets into the versioned `repov2/icon` files referenced by `icon = DEFAULT_ICON`.
+This update covers the English Atsumaru, Chikari, FenrirRealm, We Tried TLS, and WTR-LAB extensions.
 
-The NSFW metadata remains `true` for all five, now with an explanation next to each flag. This is a **source-level potential-adult-content indicator**, not a claim that every title is explicit; Kototoro maps it to its adult-novel content type.
+- **Kototoro runtime alignment:** `gradle/libs.versions.toml` pins `ireader = "1.5.1"` and `ktor = { strictly = "3.5.0" }` to match Kototoro 2.6.7/2.7.3 (`io.github.ireaderorg:source-api` 1.5.1, Ktor 3.5.0). `source-test-server/build.gradle.kts` is aligned to Ktor server `3.5.0`. `source-api` 1.5.2+ pulls Ktor 3.6.0, whose `TypeInfo` constructor changed and crashes inside Kototoro on POST/request-with-body calls.
+- **Direct JSON request bodies:** WTR-LAB's reader POST and FenrirRealm's read-token POST assign `body = TextContent(payload, ContentType.Application.Json)` with `@OptIn(InternalAPI::class)` instead of inlined `setBody(...)`.
+- **Android launcher icons:** Each extension now ships `main/res/mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/ic_launcher.png` generated from its 96×96 `main/assets/icon.png` (kept intact for `RepoTask`). `buildSrc/src/main/kotlin/extension-setup.gradle.kts` omits the 67-byte placeholder resource dir when a source provides `mipmap-*/ic_launcher.*` and avoids re-adding `main/res` on the flavor source set.
 
-| Source | Evidence for keeping `nsfw = true` |
+## NSFW classification
+
+Kototoro's IReader bridge maps source-level `nsfw` to `ContentType.HENTAI_NOVEL` for **every** novel from that source, with no per-novel adult classification support. All five extensions therefore set `nsfw = false` and surface explicit site-provided adult indicators as visible `"Adult"` detail tags (not Kototoro's native 18+ classification):
+
+| Source | Per-novel `"Adult"` tag behavior |
 | --- | --- |
-| Atsumaru | The upstream Typesense client supports an adult-only index filter; this catalog searches novels without excluding adult entries. The related Keiyoushi extension is also classified `MIXED`. |
-| Chikari | Its catalog exposes Ecchi and Mature genres; the related Keiyoushi extension is classified `MIXED`. |
-| FenrirRealm | Its upstream genre list includes Adult, Ecchi, and Smut. |
-| We Tried TLS | Its catalog requests explicitly send `adult=true`. |
-| WTR-LAB | Its upstream genre list includes Adult and Smut. |
+| Atsumaru | Added from catalog `isAdult` and detail `isAdult` flags. |
+| Chikari | Added from catalog `is_nsfw` and detail `is_nsfw` flags. |
+| FenrirRealm | Added only when explicit `adult_content`, `is_adult`, `nsfw`, or adult `content_rating` metadata is present. |
+| We Tried TLS | Removed the no-op `adult=true` query parameter. |
+| WTR-LAB | Preserves the site's explicit `"Adult"` genre tag when present. |
 
-These are documented catalog capabilities/classifications, rather than assumptions that every title is explicit. The related-source references are corroborating evidence; the current local APIs still need runtime verification.
+## Source changes
 
-Catalog changes:
+- **Atsumaru:** `Popular` precedes `Latest`. Chapters sort numerically ascending and deduplicate within each translation group (`scanlationMangaId`) without dropping legitimate chapters from other groups.
+- **Chikari:** `Popular` precedes `Latest`. Non-spoiler tags merge into detail genres (`is_spoiler` / `spoiler` excluded). Locked chapters are marked with `🔒 ` and throw a clear error before rendering content.
+- **FenrirRealm:** Fixed base URL from `https://fenrirrealm.com` to `https://fenrirealm.com`. `Popular` precedes `Latest`. Explicit adult metadata adds `"Adult"`. Read-token POST uses direct `TextContent`. Reading requires browser CAPTCHA verification on the live site; no CAPTCHA bypass or automation is performed, and verification blocks raise a clear error directing the reader to `fenrirealm.com` in a normal browser.
+- **We Tried TLS:** Removed no-op `adult=true`. Keeps a single `Catalog` listing because `/query` ignores sort parameters. Paid or login-walled chapter HTML lacking `<article data-reader-article` throws a clear login/unlock error referencing `wetriedtls.com`.
+- **WTR-LAB:** `Popular` precedes `Latest`, and `Latest` routes through the novel finder sorted by `update` (removing `/api/home/recent`). Pagination parses string/numeric `count` at 10 rows per page. Stale Next.js `buildId` responses (HTTP 404) refresh once and retry. Chapter timestamps with space separator and short offsets (e.g. `2026-05-14 22:54:21.258+00`) parse properly. Detail genres resolve via the static genre ID table and tags are title-cased. Default translation mode is `Web` (`Web`, `Web+`, `AI`). Unsupported `Command.Auth.Token` / `Command.Auth.SessionCookie` login commands and manual `Cookie` header injection are removed so the host app's cookie jar handles browser sessions naturally.
 
-- **Atsumaru:** adds title, combined author/artist creator search (Typesense `authors` field), and Typesense-supported sort options. Detail parsing now separates artists from authors and includes tags with genres. The site's genre/tag IDs are supplied dynamically by `/api/explore/availableFilters`; the source API's `getFilters()` is synchronous, so static genre IDs were intentionally not guessed.
-- **Chikari:** adds the site's 30 genre choices, including include/exclude selections passed as repeated `genre` / `genre_exclude` parameters.
-- **FenrirRealm:** adds the site's 35 genre IDs. Catalog parsing accepts common top-level and nested response envelopes and entry wrappers; when an unfiltered v2 catalog/search result is empty or unusable, it retries `/api/series/filter` (including the site's shorter-term search fallback) before returning an empty page. This is the targeted fix for the source appearing empty.
-- **We Tried TLS:** retains title and status filtering. The current upstream client documents that the `/query` API ignores tag and sort parameters, so no nonfunctional tag/sort controls were added.
-- **WTR-LAB:** adds all 40 site genres plus 40 commonly useful tags. Include/exclude selections map to `gi`/`ge` and `ti`/`te`; the `Genre Match` and `Tag Match` controls map to `gc`/`tc`. The site's tag taxonomy has 829 entries, so the checkbox group is intentionally curated rather than unwieldy.
+## Tests, CI gates, and deferred items
 
-## API and asset references
-
-These upstream GitHub sources were used to validate field names, filter IDs, and existing API conventions (they are references, not runtime dependencies):
-
-- [LNReader plugin sources at `a01cc129`](https://github.com/lnreader/lnreader-plugins/tree/a01cc1294cd51377d105aa1ec859a481ed392e2b/plugins/english) — Chikari, FenrirRealm, We Tried TLS, and WTR-LAB.
-- [LNReader source icons at `a01cc129`](https://github.com/lnreader/lnreader-plugins/tree/a01cc1294cd51377d105aa1ec859a481ed392e2b/public/static/src/en) — the five `icon.png` assets copied into this repository.
-- [Atsumaru filter/API implementation at `6352961`](https://github.com/keiyoushi/extensions-source/tree/63529618ed3ade0065a03adca950abb17e1c51f6/src/en/atsumaru) — Typesense fields, adult filter, sort values, and dynamic filter-data endpoint.
-- [Keiyoushi Atsumaru metadata](https://github.com/keiyoushi/extensions-source/blob/63529618ed3ade0065a03adca950abb17e1c51f6/src/en/atsumaru/build.gradle.kts) and [Chikari metadata](https://github.com/keiyoushi/extensions-source/blob/63529618ed3ade0065a03adca950abb17e1c51f6/src/en/chikari/build.gradle.kts) — both declare `ContentWarning.MIXED`, corroborating that those catalogs may contain adult-oriented works.
-- [Kototoro favicon fetcher at `7573a53`](https://github.com/Kototoro-app/Kototoro/blob/7573a53f4f025dd1f175c5aae89f7f4350b19d84/app/src/main/kotlin/org/skepsun/kototoro/core/parser/favicon/FaviconFetcher.kt) — verifies that IReader icons are loaded from the repository's icon URL before falling back to the APK launcher icon.
-
-## WTR-LAB optional login
-
-The other four extensions do not need sign-in guidance. WTR-LAB's public reader is usable without an account; some AI-only chapters may need an active email session. If a chapter fails:
-
-1. On `wtr-lab.com`, choose **Continue with Email** and request a one-time sign-in link.
-2. In WTR-LAB's source commands, paste the complete emailed magic-link URL into **Magic Link URL** and retry the chapter. The link is single-use and is cleared after successful redemption.
-3. If magic-link redemption does not work, use **Fallback Session Cookie** with the full `Cookie` header copied from the user's own WTR-LAB browser session. This is an optional fallback; do not share the cookie.
-4. If the account is unavailable, choose **Web** in the source's Translation command when the public reader supports that chapter.
-
-## Validation and follow-up
-
-- `git diff --check` passed. All five packaged icons are valid 96×96 PNGs and byte-identical to the corresponding pinned LNReader icons. `RepoTask.extractIcons` was checked to read the source `main/assets` path and use it for the repository icon.
-- Static filter-list checks passed: Chikari 30 genre slugs, FenrirRealm 35 genre IDs, and WTR-LAB 40 genre IDs plus 40 curated tag IDs match the referenced upstream lists.
-- Local Gradle could not run because this environment has no Java runtime or Android SDK. GitHub PR build run [48661399308](https://github.com/MuBssssss/IReader-extensions/actions/runs/48661399308) passed all four build chunks; every build ran APK signature verification and the requested APK artifact upload step.
-- The PR build uploaded `requested-novel-source-apks-0` and `requested-novel-source-apks-3` artifacts (retained through 2026-12-17). `gh run download` could not retrieve them in this sandbox because the Actions blob download returned `EOF`; download them from the linked Actions run.
-- GitHub reported Code Quality run [48661399329](https://github.com/MuBssssss/IReader-extensions/actions/runs/48661399329) as passing. Its Detekt/ktlint steps are configured `continue-on-error`, so the green workflow result is informational rather than a strict gate.
-- Live API behavior and actual Kototoro rendering could not be exercised here. Before release, install the five signed APKs and verify the icons, filters, WTR-LAB optional login, and FenrirRealm results against the live site. If FenrirRealm still shows no titles, capture the real `/api/new/v2/series` response and tune the parser to that observed envelope; verify `/api/series/filter` remains available.
-- Atsumaru's genre/tag data is dynamic at `/api/explore/availableFilters`. The source API exposes synchronous `getFilters()`, so static IDs were intentionally not guessed; if that API becomes asynchronous in a future version, wire in the dynamic data.
+- **Unit tests:** Real-class `MockEngine` unit tests live under `sources/en/<source>/src/test/kotlin/ireader/<source>/` and instantiate each actual source class via `Dependencies` backed by `HttpClient(MockEngine)`.
+- **PR build workflow (`.github/workflows/build_pull_request.yml`):** Adds `workflow_dispatch`, `permissions: contents: read`, `set -euo pipefail`, transient-network-only retries (3 attempts, 30s/60s waits, no `--refresh-dependencies`), unique individual module counting, `actions/github-script@v7`, and temporary CI signing for manual runs. `buildSrc/buildSrc/settings.gradle.kts` routes `org.jetbrains:annotations`, `com.google.code.gson`, and `org.jetbrains.intellij.deps:trove4j` through the Google Maven Central mirror on CI to avoid HTTP 429 failures.
+- **Code quality workflow (`.github/workflows/code_quality.yml`):** Fail-closed (no `continue-on-error`, `set -euo pipefail`) with three required jobs: pinned `detekt` 1.23.8 (SHA256-verified, against `detekt-baseline.xml`) over the five sources, pinned `ktlint` 1.5.0 (SHA256-verified, zero findings required, no baseline, `ktlint_code_style = intellij_idea` in `.editorconfig`) over the five sources and tests, and `novel-source-tests` running `testEnDebugUnitTest` for all five modules with `CI_MODULE_GEN=true` and JUnit XML verification.
+- **`extension-setup.gradle.kts` test sourceSet fix:** Removed the duplicate `build/generated/ksp/${flavor}{Debug,Release}/kotlin` entries from `named("test")`, which previously caused `Redeclaration: class Extension` and implicit task dependencies between Debug tests and Release builds.
+- **`detekt.yml`:** Fixed invalid rule names (`ComplexMethod` → `CyclomaticComplexMethod`, `ConstantNaming` → `TopLevelPropertyNaming`).
+- **Deferred:** `.github/workflows/source-health.yml` is intentionally left untouched and deferred.
+- **Device verification pending:** Live verification inside Kototoro 2.7.3 on the LG Q60 happens only after CI builds signed APKs and the user approves pushing/installing.

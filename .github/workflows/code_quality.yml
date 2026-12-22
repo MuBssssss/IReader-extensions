@@ -6,7 +6,24 @@ on:
       - '**.kt'
       - '**.kts'
       - 'detekt.yml'
+      - 'detekt-baseline.xml'
       - '.editorconfig'
+      - '.github/workflows/code_quality.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  DETEKT_VERSION: '1.23.8'
+  DETEKT_SHA256: '2ce2ff952e150baf28a29cda70a363b0340b3e81a55f43e51ec5edffc3d066c1'
+  KTLINT_VERSION: '1.5.0'
+  KTLINT_SHA256: '3958a51ca45a82baf3d03aefd3ea199058d1e170df022b0c47605ef0c9a048e7'
+  GRADLE_TRANSIENT_FAILURE: 'Received status code (429|5[0-9]{2})|status code 403.*maven|Could not (GET|HEAD)|Could not resolve|Read timed out|Connect timed out|Connection reset|Temporary failure in name resolution|UnknownHostException'
 
 jobs:
   detekt:
@@ -23,8 +40,22 @@ jobs:
           distribution: adopt
 
       - name: Run detekt
-        run: ./gradlew detekt
-        continue-on-error: true
+        run: |
+          set -euo pipefail
+          detekt_jar="$RUNNER_TEMP/detekt-cli-${DETEKT_VERSION}-all.jar"
+          curl -fsSL -o "$detekt_jar" \
+            "https://github.com/detekt/detekt/releases/download/v${DETEKT_VERSION}/detekt-cli-${DETEKT_VERSION}-all.jar"
+          echo "${DETEKT_SHA256}  ${detekt_jar}" | sha256sum -c -
+
+          mkdir -p build/reports/detekt
+          java -jar "$detekt_jar" \
+            --config detekt.yml \
+            --build-upon-default-config \
+            --baseline detekt-baseline.xml \
+            --base-path "$GITHUB_WORKSPACE" \
+            --input "sources/en/atsumaru/main/src,sources/en/chikari/main/src,sources/en/fenrirrealm/main/src,sources/en/wetriedtls/main/src,sources/en/wtrlab/main/src" \
+            --report "xml:build/reports/detekt/detekt.xml" \
+            --report "html:build/reports/detekt/detekt.html"
 
       - name: Upload detekt report
         uses: actions/upload-artifact@v4
@@ -32,6 +63,8 @@ jobs:
         with:
           name: detekt-report
           path: build/reports/detekt/
+          if-no-files-found: ignore
+          retention-days: 7
 
   ktlint:
     name: Ktlint Check
@@ -47,5 +80,122 @@ jobs:
           distribution: adopt
 
       - name: Run ktlint
-        run: ./gradlew ktlintCheck
-        continue-on-error: true
+        run: |
+          set -euo pipefail
+          ktlint_zip="$RUNNER_TEMP/ktlint-${KTLINT_VERSION}.zip"
+          curl -fsSL -o "$ktlint_zip" \
+            "https://github.com/pinterest/ktlint/releases/download/${KTLINT_VERSION}/ktlint-${KTLINT_VERSION}.zip"
+          echo "${KTLINT_SHA256}  ${ktlint_zip}" | sha256sum -c -
+          unzip -q -o "$ktlint_zip" -d "$RUNNER_TEMP"
+
+          "$RUNNER_TEMP/ktlint-${KTLINT_VERSION}/bin/ktlint" \
+            --relative \
+            "sources/en/atsumaru/main/src/**/*.kt" \
+            "sources/en/chikari/main/src/**/*.kt" \
+            "sources/en/fenrirrealm/main/src/**/*.kt" \
+            "sources/en/wetriedtls/main/src/**/*.kt" \
+            "sources/en/wtrlab/main/src/**/*.kt" \
+            "sources/en/atsumaru/src/test/**/*.kt" \
+            "sources/en/chikari/src/test/**/*.kt" \
+            "sources/en/fenrirrealm/src/test/**/*.kt" \
+            "sources/en/wetriedtls/src/test/**/*.kt" \
+            "sources/en/wtrlab/src/test/**/*.kt"
+
+  novel-source-tests:
+    name: Novel source unit tests
+    runs-on: ubuntu-latest
+    env:
+      CI: 'true'
+      CI_MODULE_GEN: 'true'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          java-version: 21
+          distribution: adopt
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests for all five novel sources
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.gradle
+          cp .github/runner-files/ci-gradle.properties ~/.gradle/gradle.properties
+
+          tasks=(
+            :extensions:individual:en:atsumaru:testEnDebugUnitTest
+            :extensions:individual:en:chikari:testEnDebugUnitTest
+            :extensions:individual:en:fenrirrealm:testEnDebugUnitTest
+            :extensions:individual:en:wetriedtls:testEnDebugUnitTest
+            :extensions:individual:en:wtrlab:testEnDebugUnitTest
+          )
+
+          max_attempts=3
+          gradle_status=1
+          for attempt in 1 2 3; do
+            log="gradle-tests-attempt-${attempt}.log"
+            echo "Gradle unit tests attempt ${attempt}/${max_attempts}"
+            set +e
+            ./gradlew --console=plain "${tasks[@]}" 2>&1 | tee "$log"
+            gradle_status=${PIPESTATUS[0]}
+            set -e
+
+            if [ "$gradle_status" -eq 0 ]; then
+              break
+            fi
+
+            echo "Gradle unit tests exited with status ${gradle_status}." >&2
+            if ((attempt == max_attempts)) || ! grep -Ei "$GRADLE_TRANSIENT_FAILURE" "$log" >/dev/null; then
+              break
+            fi
+            delay=$((attempt * 30))
+            echo "Transient dependency/network error; retrying unit tests in ${delay}s."
+            sleep "$delay"
+          done
+
+          if [ "$gradle_status" -ne 0 ]; then
+            exit "$gradle_status"
+          fi
+
+          python3 - <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          modules = ["atsumaru", "chikari", "fenrirrealm", "wetriedtls", "wtrlab"]
+          failed = False
+          for mod in modules:
+              xmls = sorted((Path("sources/en") / mod / "build/test-results/testEnDebugUnitTest").glob("TEST-*.xml"))
+              if not xmls:
+                  print(f"ERROR: No JUnit XML reports found for {mod}", file=sys.stderr)
+                  failed = True
+                  continue
+              tests = failures = errors = 0
+              for path in xmls:
+                  root = ET.parse(path).getroot()
+                  tests += int(root.attrib.get("tests", 0))
+                  failures += int(root.attrib.get("failures", 0))
+                  errors += int(root.attrib.get("errors", 0))
+              print(f"{mod}: tests={tests}, failures={failures}, errors={errors}")
+              if tests <= 0 or failures > 0 or errors > 0:
+                  print(f"ERROR: Invalid test result for {mod}", file=sys.stderr)
+                  failed = True
+          if failed:
+              sys.exit(1)
+          PY
+
+      - name: Upload test reports and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: novel-source-test-reports
+          path: |
+            gradle-tests-attempt-*.log
+            sources/en/*/build/test-results/testEnDebugUnitTest/
+            sources/en/*/build/reports/tests/testEnDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 7

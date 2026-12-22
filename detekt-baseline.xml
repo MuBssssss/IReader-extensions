@@ -1,0 +1,156 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>ComplexCondition:WeTriedTls.kt$WeTriedTls$text.startsWith("translator:") || text.startsWith("editor:") || text.startsWith("proofreader:") || text.startsWith("typesetter:")</ID>
+    <ID>CyclomaticComplexMethod:Atsumaru.kt$Atsumaru$private suspend fun searchCatalog(query: String, creator: String, sortBy: String, page: Int): MangasPageInfo</ID>
+    <ID>CyclomaticComplexMethod:Chikari.kt$Chikari$override suspend fun getChapterList(manga: MangaInfo, commands: List&lt;Command&lt;*&gt;&gt;): List&lt;ChapterInfo&gt;</ID>
+    <ID>CyclomaticComplexMethod:FenrirRealm.kt$FenrirRealm$override suspend fun getChapterList(manga: MangaInfo, commands: List&lt;Command&lt;*&gt;&gt;): List&lt;ChapterInfo&gt;</ID>
+    <ID>CyclomaticComplexMethod:FenrirRealm.kt$FenrirRealm$override suspend fun getPageList(chapter: ChapterInfo, commands: List&lt;Command&lt;*&gt;&gt;): List&lt;Page&gt;</ID>
+    <ID>CyclomaticComplexMethod:FenrirRealm.kt$FenrirRealm$private fun JsonObject.toMangaInfo(fallbackKey: String = "", fallbackTitle: String = ""): MangaInfo</ID>
+    <ID>CyclomaticComplexMethod:FenrirRealm.kt$FenrirRealm$private suspend fun loadSeries( page: Int, sort: String, search: String, status: String, genres: List&lt;String&gt;, ): MangasPageInfo</ID>
+    <ID>CyclomaticComplexMethod:WeTriedTls.kt$WeTriedTls$private fun extractChapterBody(pageHtml: String, chapterTitle: String): String?</ID>
+    <ID>CyclomaticComplexMethod:WtrLab.kt$WtrLab$@OptIn(InternalAPI::class) override suspend fun getPageList(chapter: ChapterInfo, commands: List&lt;Command&lt;*&gt;&gt;): List&lt;Page&gt;</ID>
+    <ID>CyclomaticComplexMethod:WtrLab.kt$WtrLab$private fun renderReaderBody( body: JsonElement, imagesElement: JsonArray?, title: String, glossary: List&lt;String&gt;, ): String</ID>
+    <ID>InstanceOfCheckForException:FenrirRealm.kt$FenrirRealm$error is CancellationException</ID>
+    <ID>LargeClass:FenrirRealm.kt$FenrirRealm : SourceFactory</ID>
+    <ID>LargeClass:WtrLab.kt$WtrLab : SourceFactory</ID>
+    <ID>LongMethod:FenrirRealm.kt$FenrirRealm$override suspend fun getPageList(chapter: ChapterInfo, commands: List&lt;Command&lt;*&gt;&gt;): List&lt;Page&gt;</ID>
+    <ID>LongMethod:FenrirRealm.kt$FenrirRealm$private fun JsonObject.toMangaInfo(fallbackKey: String = "", fallbackTitle: String = ""): MangaInfo</ID>
+    <ID>LongMethod:WtrLab.kt$WtrLab$@OptIn(InternalAPI::class) override suspend fun getPageList(chapter: ChapterInfo, commands: List&lt;Command&lt;*&gt;&gt;): List&lt;Page&gt;</ID>
+    <ID>LongMethod:WtrLab.kt$WtrLab$override suspend fun getMangaDetails(manga: MangaInfo, commands: List&lt;Command&lt;*&gt;&gt;): MangaInfo</ID>
+    <ID>LoopWithTooManyJumpStatements:Chikari.kt$Chikari$for</ID>
+    <ID>LoopWithTooManyJumpStatements:FenrirRealm.kt$FenrirRealm$for</ID>
+    <ID>LoopWithTooManyJumpStatements:WtrLab.kt$WtrLab$for</ID>
+    <ID>LoopWithTooManyJumpStatements:WtrLab.kt$WtrLab$while</ID>
+    <ID>MagicNumber:Atsumaru.kt$Atsumaru$200</ID>
+    <ID>MagicNumber:Atsumaru.kt$Atsumaru$299</ID>
+    <ID>MagicNumber:Chikari.kt$Chikari$200</ID>
+    <ID>MagicNumber:Chikari.kt$Chikari$299</ID>
+    <ID>MagicNumber:FenrirRealm.kt$FenrirRealm$1000L</ID>
+    <ID>MagicNumber:FenrirRealm.kt$FenrirRealm$11</ID>
+    <ID>MagicNumber:FenrirRealm.kt$FenrirRealm$128</ID>
+    <ID>MagicNumber:FenrirRealm.kt$FenrirRealm$19</ID>
+    <ID>MagicNumber:FenrirRealm.kt$FenrirRealm$200</ID>
+    <ID>MagicNumber:FenrirRealm.kt$FenrirRealm$240</ID>
+    <ID>MagicNumber:FenrirRealm.kt$FenrirRealm$299</ID>
+    <ID>MagicNumber:FenrirRealm.kt$FenrirRealm$3</ID>
+    <ID>MagicNumber:FenrirRealm.kt$FenrirRealm$300</ID>
+    <ID>MagicNumber:FenrirRealm.kt$FenrirRealm$4</ID>
+    <ID>MagicNumber:FenrirRealm.kt$FenrirRealm$401</ID>
+    <ID>MagicNumber:FenrirRealm.kt$FenrirRealm$403</ID>
+    <ID>MagicNumber:FenrirRealm.kt$FenrirRealm$429</ID>
+    <ID>MagicNumber:FenrirRealm.kt$FenrirRealm$503</ID>
+    <ID>MagicNumber:FenrirRealm.kt$FenrirRealm$5_000L</ID>
+    <ID>MagicNumber:FenrirRealm.kt$FenrirRealm$6</ID>
+    <ID>MagicNumber:FenrirRealm.kt$FenrirRealm$8</ID>
+    <ID>MagicNumber:WeTriedTls.kt$WeTriedTls$0x10000</ID>
+    <ID>MagicNumber:WeTriedTls.kt$WeTriedTls$0x80</ID>
+    <ID>MagicNumber:WeTriedTls.kt$WeTriedTls$0x800</ID>
+    <ID>MagicNumber:WeTriedTls.kt$WeTriedTls$16</ID>
+    <ID>MagicNumber:WeTriedTls.kt$WeTriedTls$200</ID>
+    <ID>MagicNumber:WeTriedTls.kt$WeTriedTls$299</ID>
+    <ID>MagicNumber:WeTriedTls.kt$WeTriedTls$3</ID>
+    <ID>MagicNumber:WeTriedTls.kt$WeTriedTls$4</ID>
+    <ID>MagicNumber:WtrLab.kt$WtrLab$128</ID>
+    <ID>MagicNumber:WtrLab.kt$WtrLab$160</ID>
+    <ID>MagicNumber:WtrLab.kt$WtrLab$200</ID>
+    <ID>MagicNumber:WtrLab.kt$WtrLab$299</ID>
+    <ID>MagicNumber:WtrLab.kt$WtrLab$3</ID>
+    <ID>MagicNumber:WtrLab.kt$WtrLab$32</ID>
+    <ID>MagicNumber:WtrLab.kt$WtrLab$4</ID>
+    <ID>MagicNumber:WtrLab.kt$WtrLab$500</ID>
+    <ID>MagicNumber:WtrLab.kt$WtrLab$6</ID>
+    <ID>MaxLineLength:FenrirRealm.kt$FenrirRealm$"(?is)&lt;(script|iframe|object|embed|form|input|textarea|select|button|style|link|meta|base|noscript)\\b[^&gt;]*&gt;.*?&lt;/\\1\\s*&gt;"</ID>
+    <ID>MaxLineLength:FenrirRealm.kt$FenrirRealm$"(?is)&lt;/?(script|iframe|object|embed|form|input|textarea|select|button|style|link|meta|base|noscript)\\b[^&gt;]*&gt;"</ID>
+    <ID>MaxLineLength:WeTriedTls.kt$WeTriedTls$"(?is)&lt;(script|iframe|object|embed|form|input|textarea|select|button|style|link|meta|base|noscript)\\b[^&gt;]*&gt;.*?&lt;/\\1\\s*&gt;"</ID>
+    <ID>MaxLineLength:WeTriedTls.kt$WeTriedTls$"(?is)&lt;/?(script|iframe|object|embed|form|input|textarea|select|button|style|link|meta|base|noscript)\\b[^&gt;]*&gt;"</ID>
+    <ID>NestedBlockDepth:FenrirRealm.kt$FenrirRealm$override suspend fun getPageList(chapter: ChapterInfo, commands: List&lt;Command&lt;*&gt;&gt;): List&lt;Page&gt;</ID>
+    <ID>ReturnCount:Atsumaru.kt$Atsumaru$override suspend fun getChapterList(manga: MangaInfo, commands: List&lt;Command&lt;*&gt;&gt;): List&lt;ChapterInfo&gt;</ID>
+    <ID>ReturnCount:Atsumaru.kt$Atsumaru.Companion$private fun cdnUrl(path: String): String</ID>
+    <ID>ReturnCount:FenrirRealm.kt$FenrirRealm$@OptIn(InternalAPI::class) private suspend fun mintReadToken(chapterTarget: String?, chapterId: Long?): Boolean</ID>
+    <ID>ReturnCount:FenrirRealm.kt$FenrirRealm$private fun activeToken(): String?</ID>
+    <ID>ReturnCount:FenrirRealm.kt$FenrirRealm$private fun formatChapterContent(content: String, format: String): String</ID>
+    <ID>ReturnCount:FenrirRealm.kt$FenrirRealm$private fun formatTipTap(root: JsonObject?): String?</ID>
+    <ID>ReturnCount:FenrirRealm.kt$FenrirRealm$private fun getCachedReadToken(chapterId: Long?): String?</ID>
+    <ID>ReturnCount:FenrirRealm.kt$FenrirRealm$private suspend fun getReadToken(chapterId: Long?): String?</ID>
+    <ID>ReturnCount:FenrirRealm.kt$FenrirRealm$private suspend fun loadSeries( page: Int, sort: String, search: String, status: String, genres: List&lt;String&gt;, ): MangasPageInfo</ID>
+    <ID>ReturnCount:WeTriedTls.kt$WeTriedTls$fun isEdgeJunk(block: String): Boolean</ID>
+    <ID>ReturnCount:WeTriedTls.kt$WeTriedTls$private fun extractChapterBody(pageHtml: String, chapterTitle: String): String?</ID>
+    <ID>ReturnCount:WeTriedTls.kt$WeTriedTls$private fun parseChapterEntry(element: JsonElement, locked: Boolean): ChapterEntry?</ID>
+    <ID>ReturnCount:WtrLab.kt$WtrLab$private fun parseCatalogEntry(entry: JsonElement): MangaInfo?</ID>
+    <ID>ReturnCount:WtrLab.kt$WtrLab$private suspend fun resolveReaderContent(root: JsonObject): JsonObject?</ID>
+    <ID>ThrowsCount:Atsumaru.kt$Atsumaru$private suspend fun fetchJson(url: String, label: String): JsonObject</ID>
+    <ID>ThrowsCount:Chikari.kt$Chikari$private suspend fun fetchJson(url: String, label: String): JsonObject</ID>
+    <ID>ThrowsCount:FenrirRealm.kt$FenrirRealm$private suspend fun fetchJson(url: String, label: String): JsonElement</ID>
+    <ID>ThrowsCount:FenrirRealm.kt$FenrirRealm$private suspend fun loadSeries( page: Int, sort: String, search: String, status: String, genres: List&lt;String&gt;, ): MangasPageInfo</ID>
+    <ID>ThrowsCount:WeTriedTls.kt$WeTriedTls$private suspend fun fetchJson(url: String, label: String): JsonObject</ID>
+    <ID>TooGenericExceptionCaught:FenrirRealm.kt$FenrirRealm$error: Exception</ID>
+    <ID>TooManyFunctions:FenrirRealm.kt$FenrirRealm : SourceFactory</ID>
+    <ID>TooManyFunctions:FenrirRealm.kt$ireader.fenrirrealm.FenrirRealm.kt</ID>
+    <ID>TooManyFunctions:WeTriedTls.kt$WeTriedTls : SourceFactory</ID>
+    <ID>TooManyFunctions:WtrLab.kt$WtrLab : SourceFactory</ID>
+    <ID>UseCheckOrError:Atsumaru.kt$Atsumaru$throw IllegalStateException("Atsumaru returned an empty chapter")</ID>
+    <ID>UseCheckOrError:Atsumaru.kt$Atsumaru$throw IllegalStateException("Atsumaru returned an invalid chapter list")</ID>
+    <ID>UseCheckOrError:Atsumaru.kt$Atsumaru$throw IllegalStateException("Atsumaru returned an invalid novel catalog")</ID>
+    <ID>UseCheckOrError:Atsumaru.kt$Atsumaru$throw IllegalStateException("Atsumaru returned an unexpectedly large $label")</ID>
+    <ID>UseCheckOrError:Atsumaru.kt$Atsumaru$throw IllegalStateException("Atsumaru returned invalid $label data")</ID>
+    <ID>UseCheckOrError:Atsumaru.kt$Atsumaru$throw IllegalStateException("Atsumaru returned no chapter text")</ID>
+    <ID>UseCheckOrError:Atsumaru.kt$Atsumaru$throw IllegalStateException("Atsumaru returned no novel details")</ID>
+    <ID>UseCheckOrError:Atsumaru.kt$Atsumaru$throw IllegalStateException("Failed to load $label (HTTP ${response.status.value})")</ID>
+    <ID>UseCheckOrError:Chikari.kt$Chikari$throw IllegalStateException( "This Chikari chapter is locked. Unlock it on chikari.moe to read.", )</ID>
+    <ID>UseCheckOrError:Chikari.kt$Chikari$throw IllegalStateException("Chikari returned an empty chapter")</ID>
+    <ID>UseCheckOrError:Chikari.kt$Chikari$throw IllegalStateException("Chikari returned an invalid chapter list")</ID>
+    <ID>UseCheckOrError:Chikari.kt$Chikari$throw IllegalStateException("Chikari returned an invalid novel catalog")</ID>
+    <ID>UseCheckOrError:Chikari.kt$Chikari$throw IllegalStateException("Chikari returned an unexpectedly large $label")</ID>
+    <ID>UseCheckOrError:Chikari.kt$Chikari$throw IllegalStateException("Chikari returned invalid $label data")</ID>
+    <ID>UseCheckOrError:Chikari.kt$Chikari$throw IllegalStateException("Failed to load $label (HTTP ${response.status.value})")</ID>
+    <ID>UseCheckOrError:FenrirRealm.kt$FenrirRealm$throw IllegalStateException( "FenrirRealm chapter decryption failed; a fresh read token could not unlock it.", )</ID>
+    <ID>UseCheckOrError:FenrirRealm.kt$FenrirRealm$throw IllegalStateException( "FenrirRealm chapter remains locked. Unlock it on the website, then refresh the chapter.", )</ID>
+    <ID>UseCheckOrError:FenrirRealm.kt$FenrirRealm$throw IllegalStateException( "FenrirRealm rate limited chapter reading. Wait a moment, then retry.", )</ID>
+    <ID>UseCheckOrError:FenrirRealm.kt$FenrirRealm$throw IllegalStateException("Failed to load FenrirRealm $label (HTTP ${response.status.value})")</ID>
+    <ID>UseCheckOrError:FenrirRealm.kt$FenrirRealm$throw IllegalStateException("Failed to load FenrirRealm chapter (HTTP ${response.status.value})")</ID>
+    <ID>UseCheckOrError:FenrirRealm.kt$FenrirRealm$throw IllegalStateException("FenrirRealm rate limited chapter reading. Wait a moment, then retry.")</ID>
+    <ID>UseCheckOrError:FenrirRealm.kt$FenrirRealm$throw IllegalStateException("FenrirRealm returned an empty chapter")</ID>
+    <ID>UseCheckOrError:FenrirRealm.kt$FenrirRealm$throw IllegalStateException("FenrirRealm returned an invalid chapter list")</ID>
+    <ID>UseCheckOrError:FenrirRealm.kt$FenrirRealm$throw IllegalStateException("FenrirRealm returned an unexpected novel catalog response")</ID>
+    <ID>UseCheckOrError:FenrirRealm.kt$FenrirRealm$throw IllegalStateException("FenrirRealm returned an unexpectedly large $label")</ID>
+    <ID>UseCheckOrError:FenrirRealm.kt$FenrirRealm$throw IllegalStateException("FenrirRealm returned invalid $label data")</ID>
+    <ID>UseCheckOrError:FenrirRealm.kt$FenrirRealm$throw IllegalStateException("FenrirRealm returned invalid novel details")</ID>
+    <ID>UseCheckOrError:FenrirRealm.kt$FenrirRealm$throw IllegalStateException("FenrirRealm returned no chapter content")</ID>
+    <ID>UseCheckOrError:FenrirRealm.kt$FenrirRealm$throw IllegalStateException("This FenrirRealm chapter is paid; unlock it on the website first.")</ID>
+    <ID>UseCheckOrError:FenrirRealm.kt$throw IllegalStateException("FenrirRealm returned invalid $label data")</ID>
+    <ID>UseCheckOrError:WeTriedTls.kt$WeTriedTls$throw IllegalStateException( "This chapter is locked or requires logging in on wetriedtls.com to read.", )</ID>
+    <ID>UseCheckOrError:WeTriedTls.kt$WeTriedTls$throw IllegalStateException( "This chapter is premium on We Tried TLS. Log in and unlock it on wetriedtls.com to read.", )</ID>
+    <ID>UseCheckOrError:WeTriedTls.kt$WeTriedTls$throw IllegalStateException("Failed to load $label (HTTP ${response.status.value})")</ID>
+    <ID>UseCheckOrError:WeTriedTls.kt$WeTriedTls$throw IllegalStateException("Failed to load chapter (HTTP $status)")</ID>
+    <ID>UseCheckOrError:WeTriedTls.kt$WeTriedTls$throw IllegalStateException("This chapter is no longer available on We Tried TLS")</ID>
+    <ID>UseCheckOrError:WeTriedTls.kt$WeTriedTls$throw IllegalStateException("We Tried TLS returned an invalid catalog")</ID>
+    <ID>UseCheckOrError:WeTriedTls.kt$WeTriedTls$throw IllegalStateException("We Tried TLS returned an invalid chapter list")</ID>
+    <ID>UseCheckOrError:WeTriedTls.kt$WeTriedTls$throw IllegalStateException("We Tried TLS returned an invalid paid chapter list")</ID>
+    <ID>UseCheckOrError:WeTriedTls.kt$WeTriedTls$throw IllegalStateException("We Tried TLS returned an unexpectedly large $label")</ID>
+    <ID>UseCheckOrError:WeTriedTls.kt$WeTriedTls$throw IllegalStateException("We Tried TLS returned an unexpectedly large chapter page")</ID>
+    <ID>UseCheckOrError:WeTriedTls.kt$WeTriedTls$throw IllegalStateException("We Tried TLS returned invalid $label data")</ID>
+    <ID>UseCheckOrError:WeTriedTls.kt$WeTriedTls$throw IllegalStateException("We Tried TLS returned no readable chapter text")</ID>
+    <ID>UseCheckOrError:WeTriedTls.kt$WeTriedTls$throw IllegalStateException("We Tried TLS returned no series id")</ID>
+    <ID>UseCheckOrError:WtrLab.kt$WtrLab$throw IllegalStateException( "Could not load WTR-LAB chapter page to decrypt the text (HTTP ${pageResponse.status.value})", )</ID>
+    <ID>UseCheckOrError:WtrLab.kt$WtrLab$throw IllegalStateException("Could not find WTR-LAB's chapter decryption key")</ID>
+    <ID>UseCheckOrError:WtrLab.kt$WtrLab$throw IllegalStateException("Could not find WTR-LAB's novel-finder build id")</ID>
+    <ID>UseCheckOrError:WtrLab.kt$WtrLab$throw IllegalStateException("Failed to load $label (HTTP ${response.status.value})")</ID>
+    <ID>UseCheckOrError:WtrLab.kt$WtrLab$throw IllegalStateException("Failed to load novel finder (HTTP ${finalResponse.status.value})")</ID>
+    <ID>UseCheckOrError:WtrLab.kt$WtrLab$throw IllegalStateException("WTR-LAB chapter payload is too large")</ID>
+    <ID>UseCheckOrError:WtrLab.kt$WtrLab$throw IllegalStateException("WTR-LAB returned an empty chapter")</ID>
+    <ID>UseCheckOrError:WtrLab.kt$WtrLab$throw IllegalStateException("WTR-LAB returned an invalid chapter list")</ID>
+    <ID>UseCheckOrError:WtrLab.kt$WtrLab$throw IllegalStateException("WTR-LAB returned an invalid novel finder page")</ID>
+    <ID>UseCheckOrError:WtrLab.kt$WtrLab$throw IllegalStateException("WTR-LAB returned an unexpectedly large $label")</ID>
+    <ID>UseCheckOrError:WtrLab.kt$WtrLab$throw IllegalStateException("WTR-LAB returned an unsafe content URL")</ID>
+    <ID>UseCheckOrError:WtrLab.kt$WtrLab$throw IllegalStateException("WTR-LAB returned encrypted chapter text that could not be decrypted")</ID>
+    <ID>UseCheckOrError:WtrLab.kt$WtrLab$throw IllegalStateException("WTR-LAB returned invalid $label data")</ID>
+    <ID>UseCheckOrError:WtrLab.kt$WtrLab$throw IllegalStateException("WTR-LAB returned no chapter body")</ID>
+    <ID>UseCheckOrError:WtrLab.kt$WtrLab$throw IllegalStateException("WTR-LAB returned no novel results")</ID>
+    <ID>UseRequire:Atsumaru.kt$Atsumaru$throw IllegalArgumentException("Invalid Atsumaru chapter key")</ID>
+    <ID>UseRequire:Chikari.kt$Chikari$throw IllegalArgumentException("Invalid Chikari chapter key")</ID>
+    <ID>UseRequire:WeTriedTls.kt$WeTriedTls$throw IllegalArgumentException("Invalid We Tried TLS chapter key")</ID>
+    <ID>UseRequire:WtrLab.kt$WtrLab$throw IllegalArgumentException("Invalid WTR-LAB chapter key")</ID>
+  </CurrentIssues>
+</SmellBaseline>
