@@ -35,27 +35,26 @@ android {
         named("main") {
             manifest.srcFile("$rootDir/extensions/AndroidManifest.xml")
             java.srcDirs("main/src")
-            // Include minimal icon from extensions/res (67 bytes)
-            res.srcDirs("main/res", "$rootDir/extensions/res")
+            // Use per-source launcher icons when provided; otherwise fall back to minimal icon.
+            if (fileTree("main/res").matching { include("mipmap-*/ic_launcher.*") }.isEmpty) {
+                res.srcDirs("main/res", "$rootDir/extensions/res")
+            } else {
+                res.srcDirs("main/res")
+            }
             resources.setSrcDirs(emptyList<Any>())
         }
         extensionList.forEach { extension ->
             val sourceDir = extension.sourceDir
             create(extension.flavor) {
                 java.srcDirs("${sourceDir}/src")
-                if (!extension.icon.isAssetType()) {
+                if (sourceDir != "main" && !extension.icon.isAssetType()) {
                     res.srcDirs("${sourceDir}/res")
                 }
             }
         }
-        // Configure test source sets to include KSP-generated tests
-        named("test") {
-            // Include KSP-generated test files for all flavors
-            extensionList.forEach { extension ->
-                kotlin.srcDir("build/generated/ksp/${extension.flavor}Debug/kotlin")
-                kotlin.srcDir("build/generated/ksp/${extension.flavor}Release/kotlin")
-            }
-        }
+        // Note: testEnDebug already inherits compiled enDebug classes (including KSP-generated
+        // tachiyomix.extension.Extension). Adding both Debug and Release KSP outputs here caused
+        // duplicate class redeclarations and implicit task dependencies across build types.
     }
     flavorDimensions.add("default")
     productFlavors {
@@ -244,6 +243,7 @@ dependencies {
     testImplementation(libs.findLibrary("ktor-core").get())
     testImplementation(libs.findLibrary("ktor-contentNegotiation").get())
     testImplementation(libs.findLibrary("ktor-serialization").get())
+    testImplementation(libs.findLibrary("ktor-mock").get())
     testImplementation(libs.findLibrary("ktor-cio").get())
     testImplementation(libs.findLibrary("ktor-android").get())
     testImplementation(libs.findLibrary("ktor-okhttp").get())
