@@ -23,7 +23,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.longOrNull
 import tachiyomix.annotations.Extension
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -67,7 +66,7 @@ abstract class WeTriedTls(deps: Dependencies) : SourceFactory(deps = deps) {
     private suspend fun loadCatalog(query: String, status: String, page: Int): MangasPageInfo {
         val pageNumber = page.coerceAtLeast(1)
         val url = buildString {
-            append("$API/query?adult=true&query_string=").append(encode(query))
+            append("$API/query?query_string=").append(encode(query))
             append("&page=").append(pageNumber)
             if (status.isNotBlank()) append("&status=").append(encode(status))
         }
@@ -182,11 +181,8 @@ abstract class WeTriedTls(deps: Dependencies) : SourceFactory(deps = deps) {
             throw IllegalStateException("We Tried TLS returned an unexpectedly large chapter page")
         }
         if (html.contains("this chapter is premium!", ignoreCase = true)) {
-            return listOf(
-                Text(
-                    "<p><strong>This chapter is premium on We Tried TLS.</strong></p>" +
-                        "<p>It requires a paid subscription on the website and cannot be read here.</p>",
-                ),
+            throw IllegalStateException(
+                "This chapter is premium on We Tried TLS. Log in and unlock it on wetriedtls.com to read.",
             )
         }
         val pageTitle = Regex("(?is)<title[^>]*>(.*?)</title>").find(html)?.groupValues?.get(1).orEmpty()
@@ -194,7 +190,17 @@ abstract class WeTriedTls(deps: Dependencies) : SourceFactory(deps = deps) {
             throw IllegalStateException("This chapter is no longer available on We Tried TLS")
         }
         val body = extractChapterBody(html, chapter.name.removePrefix("🔒 "))
-            ?: throw IllegalStateException("We Tried TLS returned no readable chapter text")
+        if (body == null) {
+            if (!html.contains("data-reader-article", ignoreCase = true) ||
+                html.contains("log in to unlock", ignoreCase = true) ||
+                html.contains("sign in to read", ignoreCase = true)
+            ) {
+                throw IllegalStateException(
+                    "This chapter is locked or requires logging in on wetriedtls.com to read.",
+                )
+            }
+            throw IllegalStateException("We Tried TLS returned no readable chapter text")
+        }
         return listOf(Text(body))
     }
 
@@ -261,12 +267,19 @@ abstract class WeTriedTls(deps: Dependencies) : SourceFactory(deps = deps) {
             if (block.contains("<img", ignoreCase = true)) return false
             val text = block.stripHtml().trim().lowercase()
             if (text.isBlank() || text == "= = =") return true
-            if (text.startsWith("translator:") || text.startsWith("editor:") ||
-                text.startsWith("proofreader:") || text.startsWith("typesetter:")
-            ) return true
-            if (text.contains("we tried translations") || text.contains("dsc.gg") ||
+            if (text.startsWith("translator:") ||
+                text.startsWith("editor:") ||
+                text.startsWith("proofreader:") ||
+                text.startsWith("typesetter:")
+            ) {
+                return true
+            }
+            if (text.contains("we tried translations") ||
+                text.contains("dsc.gg") ||
                 text.contains("join our discord")
-            ) return true
+            ) {
+                return true
+            }
             val inner = block.replace(Regex("(?is)^<p[^>]*>|</p>$"), "").trim()
             val isBoldOnly = Regex("(?is)^<strong>.*</strong>$").matches(inner)
             return isBoldOnly && knownTitle.isNotBlank() && text == knownTitle
@@ -329,11 +342,15 @@ abstract class WeTriedTls(deps: Dependencies) : SourceFactory(deps = deps) {
 
     private fun sanitizeHtml(html: String): String {
         var clean = html.replace(
-            Regex("(?is)<(script|iframe|object|embed|form|input|textarea|select|button|style|link|meta|base|noscript)\\b[^>]*>.*?</\\1\\s*>"),
+            Regex(
+                "(?is)<(script|iframe|object|embed|form|input|textarea|select|button|style|link|meta|base|noscript)\\b[^>]*>.*?</\\1\\s*>",
+            ),
             "",
         )
         clean = clean.replace(
-            Regex("(?is)</?(script|iframe|object|embed|form|input|textarea|select|button|style|link|meta|base|noscript)\\b[^>]*>"),
+            Regex(
+                "(?is)</?(script|iframe|object|embed|form|input|textarea|select|button|style|link|meta|base|noscript)\\b[^>]*>",
+            ),
             "",
         )
         clean = clean.replace(
@@ -358,7 +375,8 @@ abstract class WeTriedTls(deps: Dependencies) : SourceFactory(deps = deps) {
                 m.groupValues[1].toIntOrNull()?.toChar()?.toString().orEmpty()
             }
             .replace(Regex("[\\s\\u0000-\\u001f\\u007f]+"), "")
-        return decoded.startsWith("javascript:", ignoreCase = true) || decoded.startsWith("vbscript:", ignoreCase = true)
+        return decoded.startsWith("javascript:", ignoreCase = true) ||
+            decoded.startsWith("vbscript:", ignoreCase = true)
     }
 
     private fun fetchStatus(value: String): Long = when (value.trim().lowercase()) {
@@ -400,8 +418,7 @@ abstract class WeTriedTls(deps: Dependencies) : SourceFactory(deps = deps) {
         private const val MAX_CHAPTER_PAGE_CHARS = 24_000_000
         private val STATUS_VALUES = arrayOf("", "Ongoing", "Completed", "Dropped", "Canceled")
 
-        private fun encode(value: String): String =
-            URLEncoder.encode(value, StandardCharsets.UTF_8.name())
+        private fun encode(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8.name())
 
         private fun encodePath(value: String): String = value.split('/').joinToString("/") { encode(it) }
     }
@@ -411,7 +428,6 @@ private fun JsonElement?.asObject(): JsonObject? = this as? JsonObject
 private fun JsonElement?.asArray(): JsonArray? = this as? JsonArray
 private fun JsonElement?.asString(): String? = (this as? JsonPrimitive)?.contentOrNull
 private fun JsonElement?.asInt(): Int? = (this as? JsonPrimitive)?.intOrNull
-private fun JsonElement?.asLong(): Long? = (this as? JsonPrimitive)?.longOrNull
 private fun JsonElement?.asDouble(): Double? = (this as? JsonPrimitive)?.doubleOrNull
 private fun String.decodeEntities(): String = replace("&nbsp;", " ")
     .replace("&amp;", "&")

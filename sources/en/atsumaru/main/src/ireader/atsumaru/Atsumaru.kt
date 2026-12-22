@@ -30,8 +30,8 @@ import java.nio.charset.StandardCharsets
 /**
  * Atsumaru's novel catalog is exposed through its public Typesense collection. Series details,
  * chapter ids, and readable paragraph text use the site's JSON API. The chapter-list endpoint
- * includes every scanlation group, so this source selects the group with the most chapters and
- * removes duplicate chapter numbers before exposing the list.
+ * includes every scanlation group, so this source sorts chapters numerically ascending and drops
+ * duplicate chapter numbers within each translation group while preserving other groups.
  */
 @Extension
 abstract class Atsumaru(deps: Dependencies) : SourceFactory(deps = deps) {
@@ -84,12 +84,7 @@ abstract class Atsumaru(deps: Dependencies) : SourceFactory(deps = deps) {
         )
     }
 
-    private suspend fun searchCatalog(
-        query: String,
-        creator: String,
-        sortBy: String,
-        page: Int,
-    ): MangasPageInfo {
+    private suspend fun searchCatalog(query: String, creator: String, sortBy: String, page: Int): MangasPageInfo {
         val titleQuery = query.trim()
         val creatorQuery = creator.trim()
         val searchTerm = when {
@@ -125,6 +120,7 @@ abstract class Atsumaru(deps: Dependencies) : SourceFactory(deps = deps) {
                 title = doc["title"].asString()?.takeIf(String::isNotBlank)
                     ?: doc["englishTitle"].asString()?.takeIf(String::isNotBlank)
                     ?: id,
+                genres = listOfNotNull("Adult".takeIf { doc["isAdult"].isTrue() }),
                 cover = cdnUrl(doc["poster"].asString().orEmpty()),
             )
         }
@@ -157,6 +153,7 @@ abstract class Atsumaru(deps: Dependencies) : SourceFactory(deps = deps) {
                 genre.asObject()?.get("name").asString()?.takeIf(String::isNotBlank)
                     ?: genre.asString()?.takeIf(String::isNotBlank)
             }
+            .let { if (page["isAdult"].isTrue()) it + "Adult" else it }
             .distinct()
         return MangaInfo(
             key = id,
@@ -207,26 +204,26 @@ abstract class Atsumaru(deps: Dependencies) : SourceFactory(deps = deps) {
         }
         if (entries.isEmpty()) return emptyList()
 
-        val grouped = entries.groupBy { it.groupId }
-        val selected = grouped.entries.sortedWith(
-            compareByDescending<Map.Entry<String, List<ChapterEntry>>> { it.value.size }
-                .thenBy { entry ->
-                    val rank = preferredGroupIds.indexOf(entry.key)
-                    if (rank < 0) Int.MAX_VALUE else rank
-                },
-        ).first().value
-
-        val seenNumbers = mutableSetOf<Double>()
-        return selected.sortedBy { it.number }.mapNotNull { chapter ->
-            if (!seenNumbers.add(chapter.number)) return@mapNotNull null
-            ChapterInfo(
-                key = "$id|${chapter.id}",
-                name = chapter.title,
-                number = chapter.number.toFloat(),
-                dateUpload = chapter.createdAt,
-                scanlator = scanlatorNames[chapter.groupId].orEmpty(),
+        val seenGroupChapters = mutableSetOf<Pair<String, Double>>()
+        return entries
+            .sortedWith(
+                compareBy<ChapterEntry> { it.number }
+                    .thenBy { entry ->
+                        val rank = preferredGroupIds.indexOf(entry.groupId)
+                        if (rank < 0) Int.MAX_VALUE else rank
+                    }
+                    .thenBy { it.groupId },
             )
-        }
+            .mapNotNull { chapter ->
+                if (!seenGroupChapters.add(chapter.groupId to chapter.number)) return@mapNotNull null
+                ChapterInfo(
+                    key = "$id|${chapter.id}",
+                    name = chapter.title,
+                    number = chapter.number.toFloat(),
+                    dateUpload = chapter.createdAt,
+                    scanlator = scanlatorNames[chapter.groupId].orEmpty(),
+                )
+            }
     }
 
     override suspend fun getPageList(chapter: ChapterInfo, commands: List<Command<*>>): List<Page> {
@@ -281,8 +278,7 @@ abstract class Atsumaru(deps: Dependencies) : SourceFactory(deps = deps) {
             "title:asc",
         )
 
-        private fun encode(value: String): String =
-            URLEncoder.encode(value, StandardCharsets.UTF_8.name())
+        private fun encode(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8.name())
 
         private fun cdnUrl(path: String): String {
             val value = path.trim()
@@ -299,6 +295,8 @@ private fun JsonElement?.asString(): String? = (this as? JsonPrimitive)?.content
 private fun JsonElement?.asInt(): Int? = (this as? JsonPrimitive)?.intOrNull
 private fun JsonElement?.asLong(): Long? = (this as? JsonPrimitive)?.longOrNull
 private fun JsonElement?.asDouble(): Double? = (this as? JsonPrimitive)?.doubleOrNull
+private fun JsonElement?.isTrue(): Boolean =
+    (this as? JsonPrimitive)?.contentOrNull?.equals("true", ignoreCase = true) == true
 private fun String.escapeHtml(): String = replace("&", "&amp;")
     .replace("<", "&lt;")
     .replace(">", "&gt;")

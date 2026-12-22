@@ -3,10 +3,13 @@ package ireader.wtrlab
 import com.fleeksoft.ksoup.Ksoup
 import io.ktor.client.request.get
 import io.ktor.client.request.post
-import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
+import io.ktor.utils.io.InternalAPI
 import ireader.core.source.Dependencies
 import ireader.core.source.SourceFactory
 import ireader.core.source.model.ChapterInfo
@@ -19,7 +22,6 @@ import ireader.core.source.model.MangaInfo
 import ireader.core.source.model.MangasPageInfo
 import ireader.core.source.model.Page
 import ireader.core.source.model.Text
-import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -33,19 +35,18 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import tachiyomix.annotations.Extension
 import java.net.URI
-import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * WTR-LAB's public reader works without an account; AI-only chapters may require a session.
- * For login, request "Continue with Email" on wtr-lab.com and paste the one-time URL from the
- * email into the Magic Link command. A full session-cookie header is available as a fallback.
+ * WTR-LAB's reader is public: Web mode works without an account. This source stores no credentials
+ * and leaves cookies to the host app's client, so an existing wtr-lab.com session still applies.
  */
 @Extension
 abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
@@ -79,9 +80,7 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         Command.Detail.Fetch(),
         Command.Chapter.Fetch(),
         Command.Content.Fetch(),
-        Command.Content.LanguageVariant("Translation", arrayOf("AI", "Web+", "Web")),
-        Command.Auth.Token("Magic Link URL — request it with Continue with Email on wtr-lab.com"),
-        Command.Auth.SessionCookie("Fallback Session Cookie — full Cookie header from wtr-lab.com"),
+        Command.Content.LanguageVariant("Translation", arrayOf("Web", "Web+", "AI")),
     )
 
     override fun getListings(): List<Listing> = listOf(Popular(), Latest())
@@ -90,11 +89,8 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
     class Latest : Listing("Latest")
 
     override suspend fun getMangaList(sort: Listing?, page: Int): MangasPageInfo {
-        return if (sort?.name?.equals("Latest", ignoreCase = true) == true) {
-            loadRecent(page)
-        } else {
-            loadNovelFinder(query = "", orderBy = "view", status = "all", page = page)
-        }
+        val orderBy = if (sort?.name?.equals("Latest", ignoreCase = true) == true) "update" else "view"
+        return loadNovelFinder(query = "", orderBy = orderBy, status = "all", page = page)
     }
 
     override suspend fun getMangaList(filters: FilterList, page: Int): MangasPageInfo {
@@ -132,7 +128,6 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         page: Int,
         filters: FilterList = emptyList(),
     ): MangasPageInfo {
-        val buildId = getNextBuildId()
         val pageNumber = page.coerceAtLeast(1)
         val params = mutableListOf(
             "orderBy=${encode(orderBy)}",
@@ -159,37 +154,38 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         }
         if (excludedTags.isNotEmpty()) params.add("te=${encode(excludedTags.joinToString(","))}")
 
-        val url = "$SITE/_next/data/$buildId/en/novel-finder.json?${params.joinToString("&")}"
-        val root = fetchJson(url, "novel finder")
+        val root = fetchFinder(params.joinToString("&"))
         val pageProps = root["pageProps"].asObject()
             ?: throw IllegalStateException("WTR-LAB returned an invalid novel finder page")
         val series = pageProps["series"].asArray()
             ?: throw IllegalStateException("WTR-LAB returned no novel results")
         val mangas = series.mapNotNull(::parseCatalogEntry).distinctBy { it.key }
+        val total = pageProps["count"].asLong()
+            ?: pageProps["count"].asString()?.trim()?.toLongOrNull()
         val lastPage = pageProps["meta"].asObject()?.get("last_page").asInt()
             ?: pageProps["lastPage"].asInt()
-        return MangasPageInfo(mangas, lastPage?.let { pageNumber < it } ?: (mangas.size >= CATALOG_PAGE_SIZE))
+        val hasNext = when {
+            total != null && total >= 0L -> pageNumber.toLong() * CATALOG_PAGE_SIZE < total
+            lastPage != null -> pageNumber < lastPage
+            else -> series.size >= CATALOG_PAGE_SIZE
+        }
+        return MangasPageInfo(mangas, hasNext)
     }
 
-    private suspend fun loadRecent(page: Int): MangasPageInfo {
-        val body = buildJsonObject { put("page", page.coerceAtLeast(1)) }.toString()
-        val request = requestBuilder("$SITE/api/home/recent") {
-            append(HttpHeaders.UserAgent, getUserAgent())
-            append(HttpHeaders.Accept, "application/json")
-            append(HttpHeaders.ContentType, "application/json")
-            append(HttpHeaders.Referrer, "$SITE/en/")
-        }.apply {
-            method = HttpMethod.Post
-            setBody(body)
+    private suspend fun fetchFinder(query: String): JsonObject {
+        val buildId = getNextBuildId()
+        val response = client.get(requestBuilder("$SITE/_next/data/$buildId/en/novel-finder.json?$query"))
+        val finalResponse = if (response.status == HttpStatusCode.NotFound) {
+            nextBuildId = null
+            val refreshedId = getNextBuildId(forceRefresh = true)
+            client.get(requestBuilder("$SITE/_next/data/$refreshedId/en/novel-finder.json?$query"))
+        } else {
+            response
         }
-        val root = parseJson(client.post(request).bodyAsText(), "recent novels")
-        val data = root["data"].asArray()
-            ?: throw IllegalStateException("WTR-LAB returned an invalid recent-novels response")
-        val mangas = data.mapNotNull { item ->
-            val serie = item.asObject()?.get("serie").asObject() ?: return@mapNotNull null
-            parseCatalogEntry(serie)
-        }.distinctBy { it.key }
-        return MangasPageInfo(mangas, mangas.size >= RECENT_PAGE_SIZE)
+        if (finalResponse.status.value !in 200..299) {
+            throw IllegalStateException("Failed to load novel finder (HTTP ${finalResponse.status.value})")
+        }
+        return parseJson(finalResponse.bodyAsText(), "novel finder")
     }
 
     override suspend fun getMangaDetails(manga: MangaInfo, commands: List<Command<*>>): MangaInfo {
@@ -215,25 +211,36 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
                 ?.nextElementSibling()?.text()?.trim().orEmpty()
         }
         val cover = data?.get("image").asString().orEmpty().ifBlank {
-            document.selectFirst(".image-wrap img, .img-wrap img")?.let { it.attr("src").ifBlank { it.attr("data-src") } }.orEmpty()
+            document.selectFirst(".image-wrap img, .img-wrap img")?.let {
+                it.attr("src").ifBlank { it.attr("data-src") }
+            }.orEmpty()
         }
         val genres = mutableListOf<String>()
         val ids = serieData?.get("genres").asArray().orEmpty().mapNotNull { it.asInt() }
-        document.select("a[href*='novel-list?genre=']").forEach { anchor ->
-            val match = Regex("genre=(\\d+)").find(anchor.attr("href")) ?: return@forEach
-            val id = match.groupValues[1].toIntOrNull() ?: return@forEach
-            if (id in ids) anchor.text().trim().takeIf(String::isNotBlank)?.let(genres::add)
+        ids.forEach { id ->
+            val idStr = id.toString()
+            GENRE_NAMES_BY_ID[idStr]?.let(genres::add)
+        }
+        if (genres.isEmpty() && ids.isNotEmpty()) {
+            document.select("a[href*='novel-list?genre=']").forEach { anchor ->
+                val match = Regex("genre=(\\d+)").find(anchor.attr("href")) ?: return@forEach
+                val id = match.groupValues[1].toIntOrNull() ?: return@forEach
+                if (id in ids) anchor.text().trim().takeIf(String::isNotBlank)?.let(genres::add)
+            }
         }
         pageProps?.get("tags").asArray().orEmpty().forEach { tag ->
-            tag.asObject()?.get("title").asString()?.resolveTokens()?.takeIf(String::isNotBlank)?.let(genres::add)
+            tag.asObject()?.get("title").asString()?.resolveTokens()?.toTitleCase()?.takeIf(String::isNotBlank)
+                ?.let(genres::add)
         }
         val status = when (serieData?.get("status").asInt()) {
             0 -> MangaInfo.ONGOING
             1 -> MangaInfo.COMPLETED
             else -> statusFromApi(serieData?.get("status").asString().orEmpty()).takeIf { it != MangaInfo.UNKNOWN }
-                ?: MangaInfo.parseStatus(document.select("td").firstOrNull {
-                    it.text().contains("Status", ignoreCase = true)
-                }?.nextElementSibling()?.text().orEmpty())
+                ?: MangaInfo.parseStatus(
+                    document.select("td").firstOrNull {
+                        it.text().contains("Status", ignoreCase = true)
+                    }?.nextElementSibling()?.text().orEmpty(),
+                )
         }
         return manga.copy(
             key = "$rawId|$slug",
@@ -284,24 +291,17 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         return chapters.distinctBy { it.number }.sortedBy { it.number }
     }
 
+    @OptIn(InternalAPI::class)
     override suspend fun getPageList(chapter: ChapterInfo, commands: List<Command<*>>): List<Page> {
         val parts = chapter.key.split('|', limit = 3)
         if (parts.size != 3) throw IllegalArgumentException("Invalid WTR-LAB chapter key")
         val rawId = parts[0].toLongOrNull() ?: throw IllegalArgumentException("Invalid WTR-LAB novel id")
         val chapterNo = parts[2].toDoubleOrNull() ?: throw IllegalArgumentException("Invalid WTR-LAB chapter number")
-        val cookie = commands.filterIsInstance<Command.Auth.SessionCookie>().firstOrNull()?.value?.trim().orEmpty()
-        val magicCommand = commands.filterIsInstance<Command.Auth.Token>().firstOrNull()
-        val magicInput = magicCommand?.value?.trim().orEmpty()
-        if (magicInput.isNotBlank()) {
-            val attempted = redeemMagicLink(magicInput, cookie)
-            // The sign-in link is single-use. Do not retain it in the command object after use.
-            if (attempted) magicCommand?.value = ""
-        }
         ensureTrackingTokens()
 
         val chapterUrl = "$SITE/en/serie-$rawId/${encodePath(parts[1])}/chapter-${chapterNo.displayNumber()}"
         val preferredIndex = commands.filterIsInstance<Command.Content.LanguageVariant>().firstOrNull()?.value ?: 0
-        val preferred = TRANSLATION_MODES.getOrElse(preferredIndex) { "ai" }
+        val preferred = TRANSLATION_MODES.getOrElse(preferredIndex) { "web" }
         val modes = if (preferred == "web") listOf("web") else listOf(preferred, "web").distinct()
         val attempts = mutableListOf<String>()
         var parsedRoot: JsonObject? = null
@@ -320,14 +320,12 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
             val request = requestBuilder("$SITE/api/reader/get") {
                 append(HttpHeaders.UserAgent, getUserAgent())
                 append(HttpHeaders.Accept, "application/json")
-                append(HttpHeaders.ContentType, "application/json")
                 append(HttpHeaders.Referrer, chapterUrl)
                 if (baggage.isNotBlank()) append("baggage", baggage)
                 if (sentryTrace.isNotBlank()) append("sentry-trace", sentryTrace)
-                if (cookie.isNotBlank()) append(HttpHeaders.Cookie, cookie)
             }.apply {
                 method = HttpMethod.Post
-                setBody(payload)
+                body = TextContent(payload, ContentType.Application.Json)
             }
             val response = client.post(request)
             val responseText = response.bodyAsText()
@@ -338,11 +336,18 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
             }
             parsedRoot = root
             val serverError = root["error"].asString() ?: root["message"].asString()
-            if (response.status.value !in 200..299 || root["success"].asBoolean() == false || !serverError.isNullOrBlank()) {
-                attempts.add("$mode: HTTP ${response.status.value}${serverError?.let { " — ${it.take(160)}" }.orEmpty()}")
+            if (response.status.value !in 200..299 ||
+                root["success"].asBoolean() == false ||
+                !serverError.isNullOrBlank()
+            ) {
+                attempts.add(
+                    "$mode: HTTP ${response.status.value}${serverError?.let {
+                        " — ${it.take(160)}"
+                    }.orEmpty()}",
+                )
                 continue
             }
-            val resolved = resolveReaderContent(root, cookie)
+            val resolved = resolveReaderContent(root)
             if (resolved == null || resolved["body"] == null) {
                 attempts.add("$mode: no chapter content returned")
                 continue
@@ -354,15 +359,16 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
 
         val readerContent = content
             ?: throw IllegalStateException(
-                "WTR-LAB could not load this chapter. AI access may need an active email session. " +
-                    "Request a fresh magic link on wtr-lab.com and paste its URL into the source's Magic Link command. " +
+                "WTR-LAB could not load this chapter. AI mode may require signing in on wtr-lab.com in a browser. " +
                     attempts.joinToString("; ").take(500),
             )
         var body = readerContent["body"]
         if (body == null) throw IllegalStateException("WTR-LAB returned no chapter body")
-        if (body is JsonPrimitive && body.contentOrNull.orEmpty().let { it.startsWith("arr:") || it.startsWith("str:") }) {
+        if (body is JsonPrimitive &&
+            body.contentOrNull.orEmpty().let { it.startsWith("arr:") || it.startsWith("str:") }
+        ) {
             val encrypted = body.contentOrNull.orEmpty()
-            val key = fetchWtrEncryptionKey(chapterUrl, cookie)
+            val key = fetchWtrEncryptionKey(chapterUrl)
             body = decryptWtrBody(encrypted, key)
                 ?: throw IllegalStateException("WTR-LAB returned encrypted chapter text that could not be decrypted")
         }
@@ -377,7 +383,7 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         return listOf(Text(notice + html))
     }
 
-    private suspend fun resolveReaderContent(root: JsonObject, cookie: String): JsonObject? {
+    private suspend fun resolveReaderContent(root: JsonObject): JsonObject? {
         val data = root["data"].asObject()
         val inline = data?.get("data").asObject()
             ?: data?.takeIf { it["body"] != null }
@@ -393,7 +399,6 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         val request = requestBuilder(absolute) {
             append(HttpHeaders.UserAgent, getUserAgent())
             append(HttpHeaders.Accept, "application/json")
-            if (cookie.isNotBlank()) append(HttpHeaders.Cookie, cookie)
         }
         val response = client.get(request)
         if (response.status.value !in 200..299) return null
@@ -403,26 +408,6 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         return payload["data"].asObject()?.get("data").asObject()
             ?: payload["data"].asObject()?.takeIf { it["body"] != null }
             ?: payload.takeIf { it["body"] != null }
-    }
-
-    private suspend fun redeemMagicLink(input: String, cookie: String): Boolean {
-        val token = extractMagicToken(input) ?: return false
-        val url = "$SITE/api/auth/magic-link/verify?token=${encode(token)}&callbackURL=%2F"
-        val request = requestBuilder(url) {
-            append(HttpHeaders.UserAgent, getUserAgent())
-            append(HttpHeaders.Accept, "application/json,text/html,*/*")
-            append(HttpHeaders.Referrer, "$SITE/")
-            if (cookie.isNotBlank()) append(HttpHeaders.Cookie, cookie)
-        }
-        // The shared IReader HTTP client keeps its normal cookie jar; WTR-LAB's Set-Cookie response
-        // can therefore be reused by the subsequent /api/reader/get request.
-        return try {
-            client.get(request).bodyAsText()
-            true
-        } catch (_: Exception) {
-            // Login is optional; keep the public-reader fallback and token value if redemption fails.
-            false
-        }
     }
 
     private suspend fun ensureTrackingTokens() {
@@ -440,33 +425,16 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         sentryTrace = document.selectFirst("meta[name=sentry-trace]")?.attr("content").orEmpty()
     }
 
-    private fun extractMagicToken(input: String): String? {
-        val value = input.trim()
-        if (value.isBlank()) return null
-        val token = if (value.startsWith("https://", ignoreCase = true)) {
-            val uri = runCatching { URI(value) }.getOrNull() ?: return null
-            val host = uri.host?.lowercase().orEmpty()
-            if (!(host == "wtr-lab.com" || host.endsWith(".wtr-lab.com"))) return null
-            uri.rawQuery.orEmpty().split('&').firstNotNullOfOrNull { part ->
-                if (part.substringBefore('=') == "token") {
-                    runCatching { URLDecoder.decode(part.substringAfter('=', ""), "UTF-8") }.getOrNull()
-                } else null
-            }
-        } else {
-            value.takeIf { it.matches(Regex("[A-Za-z0-9_.-]{16,}")) }
-        }
-        return token?.takeIf { it.length in 16..4096 }
-    }
-
-    private suspend fun fetchWtrEncryptionKey(chapterUrl: String, cookie: String): String {
+    private suspend fun fetchWtrEncryptionKey(chapterUrl: String): String {
         val pageRequest = requestBuilder(chapterUrl) {
             append(HttpHeaders.UserAgent, getUserAgent())
             append(HttpHeaders.Accept, "text/html,application/xhtml+xml")
-            if (cookie.isNotBlank()) append(HttpHeaders.Cookie, cookie)
         }
         val pageResponse = client.get(pageRequest)
         if (pageResponse.status.value !in 200..299) {
-            throw IllegalStateException("Could not load WTR-LAB chapter page to decrypt the text (HTTP ${pageResponse.status.value})")
+            throw IllegalStateException(
+                "Could not load WTR-LAB chapter page to decrypt the text (HTTP ${pageResponse.status.value})",
+            )
         }
         val html = pageResponse.bodyAsText()
         val document = Ksoup.parse(html)
@@ -477,7 +445,6 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
             val scriptRequest = requestBuilder(scriptUrl) {
                 append(HttpHeaders.UserAgent, getUserAgent())
                 append(HttpHeaders.Accept, "*/*")
-                if (cookie.isNotBlank()) append(HttpHeaders.Cookie, cookie)
             }
             val response = client.get(scriptRequest)
             if (response.status.value !in 200..299) continue
@@ -546,8 +513,11 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
                     if (index < tokens.size) {
                         val source = images.getOrNull(imageIndex++)
                         val imageUrl = source?.let(::resolveUrl)?.takeIf(::isSafeImageUrl)
-                        if (imageUrl != null) paragraph.append("<img src=\"${escapeHtml(imageUrl)}\" />")
-                        else paragraph.append("[image]")
+                        if (imageUrl != null) {
+                            paragraph.append("<img src=\"${escapeHtml(imageUrl)}\" />")
+                        } else {
+                            paragraph.append("[image]")
+                        }
                     }
                 }
                 if (paragraph.isNotBlank()) append("<p>").append(paragraph).append("</p>")
@@ -559,8 +529,8 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         }
     }
 
-    private suspend fun getNextBuildId(): String {
-        nextBuildId?.let { return it }
+    private suspend fun getNextBuildId(forceRefresh: Boolean = false): String {
+        if (!forceRefresh) nextBuildId?.let { return it }
         val html = fetchText("$SITE/en/novel-finder", "novel finder")
         val nextData = Ksoup.parse(html).selectFirst("#__NEXT_DATA__")?.html().orEmpty()
         val root = runCatching { json.parseToJsonElement(nextData).asObject() }.getOrNull()
@@ -570,8 +540,7 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         return buildId
     }
 
-    private suspend fun fetchJson(url: String, label: String): JsonObject =
-        parseJson(fetchText(url, label), label)
+    private suspend fun fetchJson(url: String, label: String): JsonObject = parseJson(fetchText(url, label), label)
 
     private fun parseJson(body: String, label: String): JsonObject {
         if (body.length > MAX_READER_RESPONSE_CHARS) {
@@ -645,8 +614,7 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         else -> MangaInfo.UNKNOWN
     }
 
-    private fun encode(value: String): String =
-        URLEncoder.encode(value, StandardCharsets.UTF_8.name())
+    private fun encode(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8.name())
 
     private fun encodePath(value: String): String =
         value.split('/').joinToString("/") { encode(it).replace("+", "%20") }
@@ -665,7 +633,10 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
     private fun isWtrLabUrl(value: String): Boolean = runCatching {
         val uri = URI(value)
         uri.scheme.equals("https", ignoreCase = true) &&
-            (uri.host.equals("wtr-lab.com", ignoreCase = true) || uri.host?.endsWith(".wtr-lab.com", ignoreCase = true) == true)
+            (
+                uri.host.equals("wtr-lab.com", ignoreCase = true) ||
+                    uri.host?.endsWith(".wtr-lab.com", ignoreCase = true) == true
+                )
     }.getOrDefault(false)
 
     private fun isSafeImageUrl(value: String): Boolean =
@@ -733,7 +704,22 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         .replace(Regex("[ \\t]+"), " ")
         .trim()
 
-    private fun String.toEpochMillis(): Long = runCatching { Instant.parse(this).toEpochMilli() }.getOrDefault(0L)
+    private fun String.toTitleCase(): String = trim().split(Regex("\\s+")).joinToString(" ") { word ->
+        word.split('-').joinToString("-") { part ->
+            part.lowercase().replaceFirstChar { ch -> ch.titlecase() }
+        }
+    }
+
+    private fun String.toEpochMillis(): Long {
+        val trimmed = trim()
+        if (trimmed.isBlank()) return 0L
+        val normalized = trimmed
+            .replace(' ', 'T')
+            .replace(Regex("([+-]\\d{2})$"), "$1:00")
+        return runCatching { OffsetDateTime.parse(normalized).toInstant().toEpochMilli() }
+            .recoverCatching { Instant.parse(trimmed).toEpochMilli() }
+            .getOrDefault(0L)
+    }
 
     private fun Double.displayNumber(): String = if (this % 1.0 == 0.0) toLong().toString() else toString()
 
@@ -751,8 +737,7 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         private const val SITE = "https://wtr-lab.com"
         private const val GENRE_FILTER_NAME = "Genres"
         private const val TAG_FILTER_NAME = "Tags"
-        private const val CATALOG_PAGE_SIZE = 20
-        private const val RECENT_PAGE_SIZE = 20
+        private const val CATALOG_PAGE_SIZE = 10
         private const val CHAPTER_BATCH_SIZE = 500
         private const val MAX_CHAPTERS = 100_000
         private const val MAX_READER_RESPONSE_CHARS = 24_000_000
@@ -800,6 +785,7 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
             CatalogFilterOption("Yaoi", "39"),
             CatalogFilterOption("Yuri", "40"),
         )
+
         // A compact, useful subset of the site's much larger tag taxonomy.
         private val TAG_OPTIONS = listOf(
             CatalogFilterOption("Academy", "5"),
@@ -843,7 +829,8 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
             CatalogFilterOption("Apocalypse", "47"),
             CatalogFilterOption("Beast Companions", "78"),
         )
-        private val TRANSLATION_MODES = arrayOf("ai", "webplus", "web")
+        private val GENRE_NAMES_BY_ID = GENRE_OPTIONS.associate { it.id to it.name }
+        private val TRANSLATION_MODES = arrayOf("web", "webplus", "ai")
         private val TOKEN_REGEX = Regex(
             "%\\{(?:\"([^\"]*)\":\\s*\"?([A-Za-z0-9+/=_-]+)\"?|([^|{}%]+?)\\s*\\|\\s*([A-Za-z0-9+/=_-]+))\\}",
         )

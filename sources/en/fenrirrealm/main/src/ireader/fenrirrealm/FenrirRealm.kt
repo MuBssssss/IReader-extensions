@@ -2,11 +2,13 @@ package ireader.fenrirrealm
 
 import io.ktor.client.request.get
 import io.ktor.client.request.post
-import io.ktor.client.request.setBody
-import io.ktor.client.statement.bodyAsText
 import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
+import io.ktor.http.content.TextContent
+import io.ktor.utils.io.InternalAPI
 import ireader.core.source.Dependencies
 import ireader.core.source.SourceFactory
 import ireader.core.source.model.ChapterInfo
@@ -55,6 +57,7 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
     private val json = Json { ignoreUnknownKeys = true }
     private var cachedReadToken: CachedReadToken? = null
     private var lastTokenRequestStatus: Int? = null
+    private var lastTokenErrorMessage: String? = null
 
     private val sortValues = arrayOf("popular", "latest", "updated")
     private val statusValues = arrayOf("", "on-going", "completed", "hiatus", "on-hold", "dropped")
@@ -290,7 +293,6 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
 
     override suspend fun getPageList(chapter: ChapterInfo, commands: List<Command<*>>): List<Page> {
         val keyParts = chapter.key.split("~~", limit = 2)
-        val chapterPath = keyParts[0].normalizeSlugPath()
         val chapterId = keyParts.getOrNull(1)?.takeIf { it.isNotBlank() }
             ?: throw IllegalArgumentException("FenrirRealm did not provide a chapter API id")
         val numericId = chapterId.toLongOrNull()
@@ -308,12 +310,18 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
         if (response.status.value == 429) {
             throw IllegalStateException("FenrirRealm rate limited chapter reading. Wait a moment, then retry.")
         }
-        if (response.status.value == 401 || response.status.value == 503) {
-            throw IllegalStateException("FenrirRealm requires a browser/Turnstile verification before this chapter can be read.")
+        if (response.status.value == 401 || response.status.value == 503 || isCaptchaRequired()) {
+            throw IllegalStateException(
+                "FenrirRealm requires a browser CAPTCHA verification to read chapters. " +
+                    "Open fenrirealm.com in a normal browser to verify and read.",
+            )
         }
         if (response.status.value == 403) {
             val detail = if (lastTokenRequestStatus == 403) " The read-token request was also blocked." else ""
-            throw IllegalStateException("FenrirRealm blocked the chapter request (HTTP 403). Open the site in a browser and retry.$detail")
+            throw IllegalStateException(
+                "FenrirRealm blocked the chapter request (HTTP 403). " +
+                    "Open fenrirealm.com in a normal browser and retry.$detail",
+            )
         }
         if (response.status.value !in 200..299) {
             throw IllegalStateException("Failed to load FenrirRealm chapter (HTTP ${response.status.value})")
@@ -328,6 +336,12 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
             val bypass = chapterData["bypass"].asBoolean() == true
             if (price > 0 && boughtAt.isNullOrBlank() && !bypass) {
                 throw IllegalStateException("This FenrirRealm chapter is paid; unlock it on the website first.")
+            }
+            if (isCaptchaRequired()) {
+                throw IllegalStateException(
+                    "FenrirRealm requires a browser CAPTCHA verification to unlock chapter text. " +
+                        "Open fenrirealm.com in a normal browser to read.",
+                )
             }
             val remintTarget = chapterData["remint_chapter_uuid"].asString()
                 ?: chapterData["remint_chapter_id"].asString()
@@ -359,7 +373,9 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
                 if (mintReadToken(remintTarget, cid)) {
                     val retry = fetchChapter(apiUrl, activeToken())
                     if (retry.status.value == 429) {
-                        throw IllegalStateException("FenrirRealm rate limited chapter reading. Wait a moment, then retry.")
+                        throw IllegalStateException(
+                            "FenrirRealm rate limited chapter reading. Wait a moment, then retry.",
+                        )
                     }
                     if (retry.status.value in 200..299) {
                         val retryData = retry.bodyAsText().toJsonObject("chapter content")
@@ -373,13 +389,23 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
                 }
             }
             if (content.isNullOrBlank()) {
-                throw IllegalStateException("FenrirRealm chapter decryption failed; a fresh read token could not unlock it.")
+                throw IllegalStateException(
+                    "FenrirRealm chapter decryption failed; a fresh read token could not unlock it.",
+                )
             }
             return listOf(Text(formatChapterContent(content, format = "json")))
         }
 
         if (format == "locked") {
-            throw IllegalStateException("FenrirRealm chapter remains locked. Unlock it on the website, then refresh the chapter.")
+            if (isCaptchaRequired()) {
+                throw IllegalStateException(
+                    "FenrirRealm requires a browser CAPTCHA verification to read chapters. " +
+                        "Open fenrirealm.com in a normal browser to verify and read.",
+                )
+            }
+            throw IllegalStateException(
+                "FenrirRealm chapter remains locked. Unlock it on the website, then refresh the chapter.",
+            )
         }
         val content = chapterData["content"].asString()
             ?: chapterData["content"].asArray()?.joinToString("\n") { it.asString().orEmpty() }
@@ -432,20 +458,21 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
         return activeToken()
     }
 
+    @OptIn(InternalAPI::class)
     private suspend fun mintReadToken(chapterTarget: String?, chapterId: Long?): Boolean {
         lastTokenRequestStatus = null
-        val body = buildJsonObject {
+        lastTokenErrorMessage = null
+        val payload = buildJsonObject {
             if (!chapterTarget.isNullOrBlank()) put("chapter_id", chapterTarget)
         }.toString()
         suspend fun send(existingToken: String?): HttpResponse {
             val request = requestBuilder("$SITE/api/read-token") {
                 append(HttpHeaders.UserAgent, getUserAgent())
                 append(HttpHeaders.Accept, "application/json")
-                append(HttpHeaders.ContentType, "application/json")
                 if (!existingToken.isNullOrBlank()) append(HttpHeaders.Cookie, "fr_read=$existingToken")
             }.apply {
                 method = HttpMethod.Post
-                setBody(body)
+                body = TextContent(payload, ContentType.Application.Json)
             }
             return client.post(request)
         }
@@ -456,17 +483,30 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
             cachedReadToken = null
             response = send(null)
         }
+        val responseText = response.bodyAsText()
         if (response.status.value !in 200..299) {
             lastTokenRequestStatus = response.status.value
+            lastTokenErrorMessage = responseText.toJsonObjectOrNull()?.let { obj ->
+                obj["message"].asString() ?: obj["error"].asString()
+            } ?: responseText.take(240)
             return false
         }
-        val root = response.bodyAsText().toJsonObjectOrNull() ?: return false
+        val root = responseText.toJsonObjectOrNull() ?: return false
         val token = root["token"].asString().orEmpty()
         if (root["active"].asBoolean() != true || token.isBlank()) return false
         val expiresAt = root["expires_at"].asLong()
         setReadToken(token, expiresAt, chapterId)
         lastTokenRequestStatus = null
+        lastTokenErrorMessage = null
         return true
+    }
+
+    private fun isCaptchaRequired(): Boolean {
+        val message = lastTokenErrorMessage?.lowercase().orEmpty()
+        return message.contains("captcha") ||
+            message.contains("turnstile") ||
+            message.contains("challenge") ||
+            message.contains("verification required")
     }
 
     private fun setReadToken(token: String, expiresAt: Long?, chapterId: Long?) {
@@ -527,8 +567,11 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
         val encrypted = if (fragments != null) {
             unshuffleFragments(
                 fragments,
-                if (isV2) "${token}:${claims.versionId}:${target}:$FRAG_SALT_V2"
-                else "$token:$target:$FRAG_SALT_V1",
+                if (isV2) {
+                    "$token:${claims.versionId}:$target:$FRAG_SALT_V2"
+                } else {
+                    "$token:$target:$FRAG_SALT_V1"
+                },
             )
         } else {
             chapter["content"].asString().orEmpty()
@@ -537,7 +580,7 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
         val raw = Base64.getDecoder().decode(encrypted)
         if (raw.size <= IV_SIZE + GCM_TAG_SIZE) return null
         val keySeed = if (isV2 && claims.versionId.isNotBlank()) {
-            "${token}:${claims.versionId}:${target}:$CONTENT_SALT_V2"
+            "$token:${claims.versionId}:$target:$CONTENT_SALT_V2"
         } else {
             "$token:$target:$CONTENT_SALT_V1"
         }
@@ -637,11 +680,15 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
 
     private fun sanitizeHtml(html: String): String {
         var clean = html.replace(
-            Regex("(?is)<(script|iframe|object|embed|form|input|textarea|select|button|style|link|meta|base|noscript)\\b[^>]*>.*?</\\1\\s*>"),
+            Regex(
+                "(?is)<(script|iframe|object|embed|form|input|textarea|select|button|style|link|meta|base|noscript)\\b[^>]*>.*?</\\1\\s*>",
+            ),
             "",
         )
         clean = clean.replace(
-            Regex("(?is)</?(script|iframe|object|embed|form|input|textarea|select|button|style|link|meta|base|noscript)\\b[^>]*>"),
+            Regex(
+                "(?is)</?(script|iframe|object|embed|form|input|textarea|select|button|style|link|meta|base|noscript)\\b[^>]*>",
+            ),
             "",
         )
         clean = clean.replace(
@@ -686,6 +733,7 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
                 genre.asObject()?.get("name").asString()?.takeIf(String::isNotBlank)
                     ?: genre.asString()?.takeIf(String::isNotBlank)
             }
+            .let { if (series.hasAdultRating()) it + "Adult" else it }
             .distinct()
         val statusText = series["status"].asString().orEmpty()
         val status = when (statusText.lowercase()) {
@@ -727,6 +775,17 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
         )
     }
 
+    private fun JsonObject.hasAdultRating(): Boolean {
+        if (this["adult_content"].asBoolean() == true ||
+            this["is_adult"].asBoolean() == true ||
+            this["nsfw"].asBoolean() == true
+        ) {
+            return true
+        }
+        val rating = this["content_rating"].asString()?.trim()?.lowercase().orEmpty()
+        return rating in ADULT_RATINGS
+    }
+
     private fun resolveUrl(value: String): String {
         val path = value.trim()
         return when {
@@ -745,11 +804,12 @@ abstract class FenrirRealm(private val deps: Dependencies) : SourceFactory(deps 
     private data class TokenClaims(val versionId: String = "", val chapterId: Long? = null, val expiresAt: Long? = null)
 
     companion object {
-        private const val SITE = "https://fenrirrealm.com"
+        private const val SITE = "https://fenrirealm.com"
         private const val API = "$SITE/api/new/v2"
         private const val GENRE_FILTER_NAME = "Genres"
         private const val PAGE_SIZE = 20
         private const val MAX_RESPONSE_CHARS = 16_000_000
+        private val ADULT_RATINGS = setOf("adult", "18+", "r18", "r-18", "explicit", "nsfw", "mature")
         private val GENRE_OPTIONS = listOf(
             "Action" to "1",
             "Adult" to "2",
@@ -804,7 +864,9 @@ private fun JsonElement?.asInt(): Int? = (this as? JsonPrimitive)?.intOrNull
 private fun JsonElement?.asLong(): Long? = (this as? JsonPrimitive)?.longOrNull
 private fun JsonElement?.asDouble(): Double? = (this as? JsonPrimitive)?.doubleOrNull
 private fun JsonElement?.asBoolean(): Boolean? = (this as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull()
-private fun String.toJsonObjectOrNull(): JsonObject? = runCatching { Json.parseToJsonElement(this).asObject() }.getOrNull()
+private fun String.toJsonObjectOrNull(): JsonObject? = runCatching {
+    Json.parseToJsonElement(this).asObject()
+}.getOrNull()
 private fun String.toJsonObject(label: String): JsonObject = toJsonObjectOrNull()
     ?: throw IllegalStateException("FenrirRealm returned invalid $label data")
 private fun JsonObject.chapterCid(): Long? = this["content_cid"].asLong()?.takeIf { it > 0 }

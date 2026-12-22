@@ -125,6 +125,7 @@ abstract class Chikari(deps: Dependencies) : SourceFactory(deps = deps) {
             MangaInfo(
                 key = slug,
                 title = obj["title"].asString()?.takeIf(String::isNotBlank) ?: slug,
+                genres = listOfNotNull("Adult".takeIf { obj["is_nsfw"].asBoolean() == true }),
                 cover = resolveUrl(obj["cover_url"].asString().orEmpty()),
             )
         }
@@ -142,6 +143,15 @@ abstract class Chikari(deps: Dependencies) : SourceFactory(deps = deps) {
         val genres = root["genres"].asArray().orEmpty().mapNotNull { entry ->
             entry.asObject()?.get("name").asString()?.takeIf(String::isNotBlank)
         }
+        val tags = root["tags"].asArray().orEmpty().mapNotNull { entry ->
+            val obj = entry.asObject() ?: return@mapNotNull null
+            if (obj["is_spoiler"].asBoolean() == true || obj["spoiler"].asBoolean() == true) {
+                return@mapNotNull null
+            }
+            obj["name"].asString()?.takeIf(String::isNotBlank)
+        }
+        val allGenres = (genres + tags + listOfNotNull("Adult".takeIf { root["is_nsfw"].asBoolean() == true }))
+            .distinct()
         val description = root["description"].asString().orEmpty().stripHtml()
         val rawStatus = root["status"].asString().orEmpty()
         val status = when (rawStatus.lowercase()) {
@@ -155,7 +165,7 @@ abstract class Chikari(deps: Dependencies) : SourceFactory(deps = deps) {
             title = root["title"].asString()?.takeIf(String::isNotBlank) ?: manga.title,
             author = authors.joinToString(", "),
             description = description,
-            genres = genres,
+            genres = allGenres,
             status = status,
             cover = resolveUrl(root["cover_url"].asString().orEmpty()).ifBlank { manga.cover },
         )
@@ -168,7 +178,7 @@ abstract class Chikari(deps: Dependencies) : SourceFactory(deps = deps) {
         val chapters = mutableListOf<ChapterEntry>()
         var offset = 0
         var reportedTotal: Long? = null
-        for (pageIndex in 0 until MAX_CHAPTER_PAGES) {
+        for (ignored in 0 until MAX_CHAPTER_PAGES) {
             val url = "$SITE/api/novels/${encodePath(slug)}/chapters?order=asc&limit=$CHAPTER_PAGE_SIZE&offset=$offset"
             val root = fetchJson(url, "chapter list")
             val items = root["items"].asArray()
@@ -181,8 +191,10 @@ abstract class Chikari(deps: Dependencies) : SourceFactory(deps = deps) {
                 val number = rawNumber.toFloat()
                 if (!number.isFinite() || number < 0f) return@forEach
                 val numberKey = rawNumber.numberString()
-                val title = obj["title"].asString()?.takeIf(String::isNotBlank)
+                val locked = obj["is_locked"].asBoolean() == true || obj["locked"].asBoolean() == true
+                val rawTitle = obj["title"].asString()?.takeIf(String::isNotBlank)
                     ?: "Chapter $numberKey"
+                val title = if (locked) "🔒 $rawTitle" else rawTitle
                 val created = obj["created_at"].asString().orEmpty()
                 chapters.add(
                     ChapterEntry(
@@ -216,6 +228,14 @@ abstract class Chikari(deps: Dependencies) : SourceFactory(deps = deps) {
         if (parts.size != 2) throw IllegalArgumentException("Invalid Chikari chapter key")
         val url = "$SITE/api/novels/${encodePath(parts[0])}/chapters/${encodePath(parts[1])}/read"
         val root = fetchJson(url, "chapter content")
+        val isLocked = root["is_locked"].asBoolean() == true ||
+            root["locked"].asBoolean() == true ||
+            root["is_premium"].asBoolean() == true
+        if (isLocked) {
+            throw IllegalStateException(
+                "This Chikari chapter is locked. Unlock it on chikari.moe to read.",
+            )
+        }
         val body = root["body"].asString()?.trim().orEmpty()
         if (body.isBlank()) throw IllegalStateException("Chikari returned an empty chapter")
         val paragraphs = body.split(Regex("\\r?\\n{1,}"))
@@ -249,12 +269,7 @@ abstract class Chikari(deps: Dependencies) : SourceFactory(deps = deps) {
         }
     }
 
-    private data class ChapterEntry(
-        val numberKey: String,
-        val number: Float,
-        val title: String,
-        val dateUpload: Long,
-    )
+    private data class ChapterEntry(val numberKey: String, val number: Float, val title: String, val dateUpload: Long)
 
     companion object {
         private const val SITE = "https://chikari.moe"
@@ -297,8 +312,7 @@ abstract class Chikari(deps: Dependencies) : SourceFactory(deps = deps) {
             "Yuri" to "yuri",
         )
 
-        private fun encode(value: String): String =
-            URLEncoder.encode(value, StandardCharsets.UTF_8.name())
+        private fun encode(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8.name())
 
         private fun encodePath(value: String): String = value.split('/').joinToString("/") { encode(it) }
     }
@@ -309,6 +323,7 @@ private fun JsonElement?.asArray(): JsonArray? = this as? JsonArray
 private fun JsonElement?.asString(): String? = (this as? JsonPrimitive)?.contentOrNull
 private fun JsonElement?.asLong(): Long? = (this as? JsonPrimitive)?.longOrNull
 private fun JsonElement?.asDouble(): Double? = (this as? JsonPrimitive)?.doubleOrNull
+private fun JsonElement?.asBoolean(): Boolean? = (this as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull()
 private fun String.stripHtml(): String = replace(Regex("(?is)<[^>]*>"), " ")
     .replace("&nbsp;", " ")
     .replace("&amp;", "&")
