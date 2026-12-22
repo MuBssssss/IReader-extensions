@@ -5,8 +5,9 @@ listOf("en").map { lang ->
         libVersion = "2",
         lang = lang,
         description = "Search, browse, and read English novels from Chikari",
-        // The catalog includes Ecchi and Mature genres (mixed-content source).
-        nsfw = true,
+        // Kototoro maps source-level nsfw to ContentType.HENTAI_NOVEL for every title;
+        // keep false and surface explicit site-provided adult flags as per-novel "Adult" detail tags.
+        nsfw = false,
         enableJs = false,
         icon = DEFAULT_ICON,
     )

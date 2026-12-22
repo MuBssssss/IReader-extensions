@@ -5,8 +5,9 @@ listOf("en").map { lang ->
         libVersion = "2",
         lang = lang,
         description = "Browse and read English novels from Atsumaru",
-        // The novel catalog includes adult-rated entries, so classify the source as NSFW.
-        nsfw = true,
+        // Kototoro maps source-level nsfw to ContentType.HENTAI_NOVEL for every title;
+        // keep false and surface explicit site-provided adult flags as per-novel "Adult" detail tags.
+        nsfw = false,
         enableJs = false,
         icon = DEFAULT_ICON,
     )
