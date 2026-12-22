@@ -22,6 +22,7 @@ import ireader.core.prefs.PreferenceStore
 import ireader.core.source.Dependencies
 import ireader.core.source.model.ChapterInfo
 import ireader.core.source.model.MangaInfo
+import ireader.core.source.model.Text
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -120,18 +121,62 @@ class FenrirRealmTest {
         }
 
         val explicit = source.getMangaDetails(MangaInfo(key = "explicit-series", title = "Explicit"), emptyList())
+        assertEquals("https://fenrirealm.com/series/explicit-series", explicit.key)
         assertTrue("Adult" in explicit.genres)
 
         val safe = source.getMangaDetails(MangaInfo(key = "safe-series", title = "Safe"), emptyList())
+        assertEquals("https://fenrirealm.com/series/safe-series", safe.key)
         assertFalse("Adult" in safe.genres)
     }
 
     @Test
-    fun `read token POST sends direct JSON TextContent and captcha reports browser guidance`() = runTest {
+    fun `catalog details and chapters use full URL keys and accept legacy bare slugs`() = runTest {
+        val seenPaths = mutableListOf<String>()
+        val source = createSource { request ->
+            seenPaths.add(request.url.encodedPath)
+            when (request.url.encodedPath) {
+                "/api/new/v2/series" -> jsonResponse(
+                    """
+                    {
+                      "data": [{"slug": "demo-novel", "title": "Demo Novel", "cover": "/img.jpg"}],
+                      "meta": {"current_page": 1, "last_page": 1}
+                    }
+                    """.trimIndent(),
+                )
+                "/api/new/v2/series/demo-novel" -> jsonResponse(
+                    """{"data": {"slug": "demo-novel", "title": "Demo Novel"}}""",
+                )
+                "/api/new/v2/series/demo-novel/chapters" -> jsonResponse(
+                    """[{"slug": "demo-novel/ch-1", "uuid": "ch-uuid-1", "number": 1, "title": "Chapter 1"}]""",
+                )
+                else -> error("Unexpected request: ${request.url}")
+            }
+        }
+
+        val fullUrl = "https://fenrirealm.com/series/demo-novel"
+        val catalog = source.getMangaList(FenrirRealm.Popular(), 1)
+        assertEquals(fullUrl, catalog.mangas.single().key)
+
+        val detailsFromUrl = source.getMangaDetails(MangaInfo(key = fullUrl, title = "Demo"), emptyList())
+        val detailsFromSlug = source.getMangaDetails(MangaInfo(key = "demo-novel", title = "Demo"), emptyList())
+        assertEquals(fullUrl, detailsFromUrl.key)
+        assertEquals(fullUrl, detailsFromSlug.key)
+
+        val chaptersFromUrl = source.getChapterList(MangaInfo(key = fullUrl, title = "Demo"), emptyList())
+        val chaptersFromSlug = source.getChapterList(MangaInfo(key = "demo-novel", title = "Demo"), emptyList())
+        assertEquals(1, chaptersFromUrl.size)
+        assertEquals(1, chaptersFromSlug.size)
+    }
+
+    @Test
+    fun `read token POST sends direct JSON TextContent and captcha returns readable notice`() = runTest {
         var sawDirectTextContent = false
         var tokenHost = ""
         val source = createSource { request ->
             when {
+                request.url.encodedPath == "/api/read-token" && request.method == HttpMethod.Get -> jsonResponse(
+                    """{"active": false}""",
+                )
                 request.url.encodedPath == "/api/read-token" && request.method == HttpMethod.Post -> {
                     tokenHost = request.url.host
                     val body = request.body
@@ -149,19 +194,17 @@ class FenrirRealmTest {
             }
         }
 
-        val error = runCatching {
-            source.getPageList(ChapterInfo(key = "slug/ch-1~~ch-uuid", name = "Chapter 1"), emptyList())
-        }.exceptionOrNull()
+        val pages = source.getPageList(ChapterInfo(key = "slug/ch-1~~ch-uuid", name = "Chapter 1"), emptyList())
+        val html = (pages.single() as Text).text
 
         assertEquals("fenrirealm.com", tokenHost)
         assertTrue(sawDirectTextContent)
-        assertTrue(error is IllegalStateException)
-        assertTrue(error!!.message!!.contains("CAPTCHA", ignoreCase = true))
-        assertTrue(error.message!!.contains("fenrirealm.com", ignoreCase = true))
+        assertTrue(html.contains("Turnstile", ignoreCase = true) || html.contains("verification", ignoreCase = true))
+        assertTrue(html.contains("fenrirealm.com", ignoreCase = true))
     }
 
     @Test
-    fun `paid locked chapter throws unlock message`() = runTest {
+    fun `paid locked chapter returns readable unlock notice`() = runTest {
         val source = createSource { request ->
             when {
                 request.url.encodedPath == "/api/read-token" -> jsonResponse(
@@ -174,11 +217,41 @@ class FenrirRealmTest {
             }
         }
 
-        val error = runCatching {
-            source.getPageList(ChapterInfo(key = "slug/ch-5~~paid-uuid", name = "Chapter 5"), emptyList())
-        }.exceptionOrNull()
+        val pages = source.getPageList(ChapterInfo(key = "slug/ch-5~~paid-uuid", name = "Chapter 5"), emptyList())
+        val html = (pages.single() as Text).text
 
-        assertTrue(error is IllegalStateException)
-        assertTrue(error!!.message!!.contains("paid", ignoreCase = true))
+        assertTrue(html.contains("paid", ignoreCase = true))
+        assertTrue(html.contains("fenrirealm.com", ignoreCase = true))
+    }
+
+    @Test
+    fun `browser cookie jar token is reused without POST or manual cookie header`() = runTest {
+        var sawPost = false
+        var chapterHadCookieHeader = false
+        val source = createSource { request ->
+            when {
+                request.url.encodedPath == "/api/read-token" && request.method == HttpMethod.Get -> jsonResponse(
+                    """{"active": true, "token": "tok.payload", "expires_at": 9999999999}""",
+                )
+                request.url.encodedPath == "/api/read-token" && request.method == HttpMethod.Post -> {
+                    sawPost = true
+                    jsonResponse("""{"active": false}""", status = HttpStatusCode.Forbidden)
+                }
+                request.url.encodedPath == "/api/new/v2/chapters/free-uuid" -> {
+                    chapterHadCookieHeader = request.headers.contains(HttpHeaders.Cookie)
+                    jsonResponse(
+                        """{"content_format": "html", "content": "<p>Readable chapter content</p>"}""",
+                    )
+                }
+                else -> error("Unexpected request: ${request.url}")
+            }
+        }
+
+        val pages = source.getPageList(ChapterInfo(key = "slug/ch-1~~free-uuid", name = "Chapter 1"), emptyList())
+        val html = (pages.single() as Text).text
+
+        assertFalse(sawPost)
+        assertFalse(chapterHadCookieHeader)
+        assertTrue(html.contains("Readable chapter content"))
     }
 }

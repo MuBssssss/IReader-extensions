@@ -45,8 +45,10 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * WTR-LAB's reader is public: Web mode works without an account. This source stores no credentials
- * and leaves cookies to the host app's client, so an existing wtr-lab.com session still applies.
+ * WTR-LAB defaults to English translation (`ai`, falling back to `webplus`) and only uses raw
+ * `web` mode when explicitly requested. This source stores no credentials and leaves cookies to
+ * the host app's client, so signing in or completing verification on wtr-lab.com in the browser
+ * applies automatically.
  */
 @Extension
 abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
@@ -81,7 +83,7 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         Command.Detail.Fetch(),
         Command.Chapter.Fetch(),
         Command.Content.Fetch(),
-        Command.Content.LanguageVariant("Translation", arrayOf("Web", "Web+", "AI")),
+        Command.Content.LanguageVariant("Translation", arrayOf("AI", "Web+", "Web")),
     )
 
     override fun getListings(): List<Listing> = listOf(Popular(), Latest())
@@ -244,7 +246,7 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
                 )
         }
         return manga.copy(
-            key = "$rawId|$slug",
+            key = "$SITE/en/serie-$rawId/${encodePath(slug)}",
             title = title,
             author = author,
             description = description.stripHtml(),
@@ -302,12 +304,13 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
 
         val chapterUrl = "$SITE/en/serie-$rawId/${encodePath(parts[1])}/chapter-${chapterNo.displayNumber()}"
         val preferredIndex = commands.filterIsInstance<Command.Content.LanguageVariant>().firstOrNull()?.value ?: 0
-        val preferred = TRANSLATION_MODES.getOrElse(preferredIndex) { "web" }
-        val modes = if (preferred == "web") listOf("web") else listOf(preferred, "web").distinct()
+        val preferred = TRANSLATION_MODES.getOrElse(preferredIndex) { "ai" }
+        val modes = readerModesFor(preferred)
         val attempts = mutableListOf<String>()
         var parsedRoot: JsonObject? = null
         var content: JsonObject? = null
         var usedMode = ""
+        var needsVerification = false
 
         for (mode in modes) {
             val payload = buildJsonObject {
@@ -341,6 +344,9 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
                 root["success"].asBoolean() == false ||
                 !serverError.isNullOrBlank()
             ) {
+                if (isVerificationOrLoginError(response.status.value, root, serverError)) {
+                    needsVerification = true
+                }
                 attempts.add(
                     "$mode: HTTP ${response.status.value}${serverError?.let {
                         " — ${it.take(160)}"
@@ -358,11 +364,7 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
             break
         }
 
-        val readerContent = content
-            ?: throw IllegalStateException(
-                "WTR-LAB could not load this chapter. AI mode may require signing in on wtr-lab.com in a browser. " +
-                    attempts.joinToString("; ").take(500),
-            )
+        val readerContent = content ?: return listOf(Text(readerFailureNotice(needsVerification, attempts)))
         var body = readerContent["body"]
         if (body == null) throw IllegalStateException("WTR-LAB returned no chapter body")
         if (body is JsonPrimitive &&
@@ -379,6 +381,35 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         if (html.isBlank()) throw IllegalStateException("WTR-LAB returned an empty chapter")
         val notice = if (usedMode.isBlank()) "" else "<p><small>Translation: ${escapeHtml(usedMode)}</small></p>"
         return listOf(Text(notice + html))
+    }
+
+    private fun readerModesFor(preferred: String): List<String> = when (preferred) {
+        "web" -> listOf("web")
+        "webplus" -> listOf("webplus", "ai")
+        else -> listOf("ai", "webplus")
+    }
+
+    private fun isVerificationOrLoginError(status: Int, root: JsonObject, serverError: String?): Boolean {
+        val msg = serverError?.lowercase().orEmpty()
+        return root["requireTurnstile"].asBoolean() == true ||
+            status in setOf(HTTP_UNAUTHORIZED, HTTP_FORBIDDEN) ||
+            msg.contains("turnstile") ||
+            msg.contains("logged in") ||
+            msg.contains("login")
+    }
+
+    private fun readerFailureNotice(needsVerification: Boolean, attempts: List<String>): String {
+        val details = escapeHtml(attempts.joinToString("; ").take(MAX_ERROR_DETAIL_CHARS))
+        return if (needsVerification) {
+            "<p><strong>WTR-LAB requires signing in or completing verification on wtr-lab.com " +
+                "to read this chapter in English.</strong></p>" +
+                "<p>Tap the link icon on the novel page to open wtr-lab.com in Kototoro's browser, " +
+                "sign in or complete the check, then reload this chapter.</p>" +
+                if (details.isNotBlank()) "<p><small>$details</small></p>" else ""
+        } else {
+            "<p><strong>WTR-LAB could not load this chapter in English.</strong></p>" +
+                if (details.isNotBlank()) "<p><small>$details</small></p>" else ""
+        }
     }
 
     private suspend fun resolveReaderContent(root: JsonObject): JsonObject? {
@@ -585,7 +616,7 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
         val title = data["title"].asString().orEmpty().resolveTokens().trim()
         if (rawId <= 0 || slug.isBlank() || title.isBlank()) return null
         return MangaInfo(
-            key = "$rawId|$slug",
+            key = "$SITE/en/serie-$rawId/${encodePath(slug)}",
             title = title,
             cover = resolveUrl(data["image"].asString().orEmpty()),
         )
@@ -845,7 +876,10 @@ abstract class WtrLab(deps: Dependencies) : SourceFactory(deps = deps) {
             CatalogFilterOption("Beast Companions", "78"),
         )
         private val GENRE_NAMES_BY_ID = GENRE_OPTIONS.associate { it.id to it.name }
-        private val TRANSLATION_MODES = arrayOf("web", "webplus", "ai")
+        private val TRANSLATION_MODES = arrayOf("ai", "webplus", "web")
+        private const val HTTP_UNAUTHORIZED = 401
+        private const val HTTP_FORBIDDEN = 403
+        private const val MAX_ERROR_DETAIL_CHARS = 400
         private const val AES_KEY_LENGTH = 32
         private val LEGACY_KEY_REGEX = Regex("""TextEncoder\(\)\.encode\("([^"]{32,})"\)""")
         private val MINIFIED_KEY_REGEX = Regex(

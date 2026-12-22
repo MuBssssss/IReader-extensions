@@ -116,6 +116,7 @@ class WtrLabTest {
 
         val page1 = source.getMangaList(WtrLab.Popular(), 1)
         assertEquals(10, page1.mangas.size)
+        assertEquals("https://wtr-lab.com/en/serie-1001/novel-1", page1.mangas.first().key)
         assertTrue(page1.hasNextPage)
 
         val page2 = source.getMangaList(WtrLab.Popular(), 2)
@@ -195,10 +196,56 @@ class WtrLabTest {
         }
 
         val details = source.getMangaDetails(MangaInfo(key = "42|demo", title = "Demo"), emptyList())
+        assertEquals("https://wtr-lab.com/en/serie-42/demo", details.key)
         assertEquals(
             listOf("Action", "Adult", "Fantasy", "E-Sports", "Kingdom Building"),
             details.genres,
         )
+    }
+
+    @Test
+    fun `details and chapters accept both full URL keys and legacy keys`() = runTest {
+        val seenPaths = mutableListOf<String>()
+        val source = createSource { request ->
+            seenPaths.add(request.url.encodedPath)
+            when (request.url.encodedPath) {
+                "/en/serie-42/demo" -> htmlResponse(
+                    """
+                    <html><body>
+                      <script id="__NEXT_DATA__">{
+                        "props": {
+                          "pageProps": {
+                            "serie": {
+                              "serie_data": {
+                                "status": 0,
+                                "data": {"title": "Demo Novel", "author": "Alice", "description": "Hello"}
+                              }
+                            }
+                          }
+                        }
+                      }</script>
+                    </body></html>
+                    """.trimIndent(),
+                )
+                "/api/chapters/42" -> jsonResponse(
+                    """{"chapters": [{"order": 1, "title": "Opening"}]}""",
+                )
+                else -> error("Unexpected request: ${request.url}")
+            }
+        }
+
+        val fullUrl = "https://wtr-lab.com/en/serie-42/demo"
+        val detailsFromUrl = source.getMangaDetails(MangaInfo(key = fullUrl, title = "Demo"), emptyList())
+        val detailsFromLegacy = source.getMangaDetails(MangaInfo(key = "42|demo", title = "Demo"), emptyList())
+        val chaptersFromUrl = source.getChapterList(MangaInfo(key = fullUrl, title = "Demo"), emptyList())
+        val chaptersFromLegacy = source.getChapterList(MangaInfo(key = "42|demo", title = "Demo"), emptyList())
+
+        assertEquals(fullUrl, detailsFromUrl.key)
+        assertEquals(fullUrl, detailsFromLegacy.key)
+        assertEquals(1, chaptersFromUrl.size)
+        assertEquals(1, chaptersFromLegacy.size)
+        assertTrue("/en/serie-42/demo" in seenPaths)
+        assertTrue("/api/chapters/42" in seenPaths)
     }
 
     @Test
@@ -215,11 +262,12 @@ class WtrLabTest {
         assertFalse(commands.any { it is Command.Auth.Token })
         assertFalse(commands.any { it is Command.Auth.SessionCookie })
         val variant = commands.filterIsInstance<Command.Content.LanguageVariant>().single()
-        assertEquals("Web", variant.options.first())
+        assertEquals("AI", variant.options.first())
+        assertEquals(listOf("AI", "Web+", "Web"), variant.options.toList())
     }
 
     @Test
-    fun `default reader mode is public web with direct json text body`() = runTest {
+    fun `default reader mode is ai with direct json text body`() = runTest {
         var sentPayload = ""
         var usedDirectTextContent = false
         var hadCookieHeader = false
@@ -249,9 +297,43 @@ class WtrLabTest {
 
         val pages = source.getPageList(ChapterInfo(key = "42|demo|1", name = "Ch 1"), emptyList())
         assertTrue(usedDirectTextContent)
-        assertTrue(sentPayload.contains("\"translate\":\"web\""))
+        assertTrue(sentPayload.contains("\"translate\":\"ai\""))
         assertFalse(hadCookieHeader)
         assertTrue((pages.single() as Text).text.contains("Hello reader"))
+    }
+
+    @Test
+    fun `default reader tries ai then webplus without falling back to chinese web and returns notice`() = runTest {
+        val triedModes = mutableListOf<String>()
+        val modeRegex = Regex(""""translate"\s*:\s*"([^"]+)"""")
+        val source = createSource { request ->
+            when (request.url.encodedPath) {
+                "/en/" -> htmlResponse("<html></html>")
+                "/api/reader/get" -> {
+                    val text = (request.body as? TextContent)?.text.orEmpty()
+                    modeRegex.find(text)?.groupValues?.get(1)?.let(triedModes::add)
+                    jsonResponse(
+                        """
+                        {
+                          "success": false,
+                          "requireTurnstile": true,
+                          "error": "Verification required"
+                        }
+                        """.trimIndent(),
+                        status = HttpStatusCode.Forbidden,
+                    )
+                }
+                else -> error("Unexpected request: ${request.url}")
+            }
+        }
+
+        val pages = source.getPageList(ChapterInfo(key = "42|demo|1", name = "Ch 1"), emptyList())
+        val html = (pages.single() as Text).text
+
+        assertEquals(listOf("ai", "webplus"), triedModes)
+        assertFalse("web" in triedModes)
+        assertTrue(html.contains("wtr-lab.com", ignoreCase = true))
+        assertTrue(html.contains("verification", ignoreCase = true))
     }
 
     @Test
